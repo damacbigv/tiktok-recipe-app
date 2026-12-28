@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>TikTok Recipe Studio</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 13.87A4 4 0 0 1 7.41 6a5.11 5.11 0 0 1 1.05-1.54 5 5 0 0 1 7.08 0A5.11 5.11 0 0 1 16.59 6 4 4 0 0 1 18 13.87V21H6Z"/>
+            <line x1="6" y1="17" x2="18" y2="17"/>
+          </svg>
+        </span>
+        <div>
+          <h1 class="brand-title">TikTok Recipe Studio</h1>
+          <p class="brand-subtitle">Local video archive · Verbatim timestamps · AI recipe card</p>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button type="button" id="ai-status-pill" class="status-pill" command="show-modal" commandfor="settings-dialog" aria-label="AI configuration status. Open settings">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="ai-status-text">Checking AI…</span>
+        </button>
+        <button type="button" id="open-settings-btn" class="btn btn-secondary" command="show-modal" commandfor="settings-dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          Settings
+        </button>
+      </div>
+    </header>
+
+    <aside class="sidebar" aria-label="Saved recipes">
+      <div class="sidebar-header">
+        <h2>Recipe Library</h2>
+        <span id="library-count" class="count-badge">0</span>
+      </div>
+
+      <search>
+        <form id="library-search-form" class="search-box" role="search">
+          <label for="library-search" class="visually-hidden">Search saved recipes</label>
+          <input
+            type="search"
+            id="library-search"
+            name="q"
+            placeholder="Search recipes or creators…"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+          >
+        </form>
+      </search>
+
+      <div id="recipe-list" class="recipe-list" role="list">
+        <p class="empty-library">No saved recipes yet. Paste a TikTok URL to get started.</p>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <section class="ingest-card" aria-labelledby="ingest-heading">
+        <div class="ingest-header">
+          <h2 id="ingest-heading">Add a TikTok Recipe</h2>
+          <button type="button" id="load-sample-btn" class="link-btn">Try sample (@saltycocina)</button>
+        </div>
+
+        <form id="ingest-form" class="ingest-form" action="/api/process" method="POST" novalidate>
+          <div class="url-field">
+            <label for="tiktok-url-input" class="visually-hidden">TikTok video URL</label>
+            <input
+              type="url"
+              id="tiktok-url-input"
+              name="url"
+              placeholder="https://www.tiktok.com/@creator/video/..."
+              autocomplete="url"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              inputmode="url"
+              enterkeyhint="go"
+              aria-describedby="url-error"
+              required
+            >
+          </div>
+          <div class="ingest-buttons">
+            <button type="submit" id="process-btn" class="btn btn-primary">
+              Save &amp; Extract Recipe
+            </button>
+            <button type="button" id="download-only-btn" class="btn btn-secondary">
+              Download Only
+            </button>
+          </div>
+        </form>
+        <p id="url-error" class="field-error" role="alert" hidden></p>
+
+        <div id="job-panel" class="job-panel" aria-live="polite" hidden>
+          <div class="job-header">
+            <strong id="job-stage-label">Working…</strong>
+            <span id="job-percent">0%</span>
+          </div>
+          <progress id="job-progress" max="100" value="0">0%</progress>
+          <p id="job-message" class="job-message"></p>
+          <p id="job-error" class="field-error" hidden></p>
+        </div>
+      </section>
+
+      <section id="welcome-state" class="welcome-card">
+        <h2>Your local TikTok recipe studio is ready</h2>
+        <p>
+          Paste any recipe TikTok link above. The app downloads the video locally with <code>yt-dlp</code>,
+          transcribes it with timestamps using Gemini, and turns the transcript into a clean ingredient checklist
+          and step-by-step recipe.
+        </p>
+        <div class="welcome-steps">
+          <div class="welcome-step">
+            <span class="step-num">1</span>
+            <div>
+              <strong>Save locally</strong>
+              <p>Stores the MP4 video, thumbnail, and metadata under <code>data/recipes/</code>.</p>
+            </div>
+          </div>
+          <div class="welcome-step">
+            <span class="step-num">2</span>
+            <div>
+              <strong>Verbatim transcript</strong>
+              <p>Uses your exact timestamped transcription prompt without summarizing.</p>
+            </div>
+          </div>
+          <div class="welcome-step">
+            <span class="step-num">3</span>
+            <div>
+              <strong>Structured recipe</strong>
+              <p>Reads the transcript to produce checkable ingredients and jumpable steps.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <article id="recipe-view" class="recipe-view" hidden>
+        <div class="video-column">
+          <div class="video-frame">
+            <video id="recipe-video" controls playsinline preload="metadata"></video>
+          </div>
+
+          <div class="video-meta-card">
+            <div class="meta-row">
+              <span id="meta-creator" class="meta-creator"></span>
+              <span id="meta-duration" class="meta-chip"></span>
+              <span id="meta-filesize" class="meta-chip"></span>
+            </div>
+            <p id="meta-caption" class="meta-caption"></p>
+            <div class="meta-links">
+              <a id="meta-source-link" href="#" target="_blank" rel="noopener noreferrer" class="link-btn">Open on TikTok ↗</a>
+              <span id="meta-status-badge" class="badge"></span>
+            </div>
+
+            <div class="action-grid">
+              <button type="button" id="rerun-ai-btn" class="btn btn-primary btn-sm">Transcribe &amp; Extract</button>
+              <button type="button" id="extract-only-btn" class="btn btn-secondary btn-sm">Re-extract from Transcript</button>
+              <button type="button" id="copy-md-btn" class="btn btn-secondary btn-sm">Copy Markdown</button>
+              <a id="download-md-link" href="#" class="btn btn-secondary btn-sm">Download .md</a>
+              <button type="button" id="print-btn" class="btn btn-secondary btn-sm">Print</button>
+              <button type="button" id="delete-recipe-btn" class="btn btn-danger btn-sm">Delete</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="content-column">
+          <div id="ai-missing-banner" class="callout callout-info" hidden>
+            <div>
+              <strong>Video saved locally.</strong>
+              <span id="ai-missing-text">Add your Gemini API key in Settings to generate the verbatim transcript and structured recipe, or paste a transcript manually in the Transcript tab.</span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" command="show-modal" commandfor="settings-dialog">Open Settings</button>
+          </div>
+
+          <div id="recipe-error-banner" class="callout callout-error" hidden></div>
+
+          <div class="tablist" role="tablist" aria-label="Recipe views">
+            <button type="button" role="tab" id="tab-recipe" aria-selected="true" aria-controls="panel-recipe">Recipe</button>
+            <button type="button" role="tab" id="tab-transcript" aria-selected="false" aria-controls="panel-transcript" tabindex="-1">Verbatim Transcript</button>
+            <button type="button" role="tab" id="tab-notes" aria-selected="false" aria-controls="panel-notes" tabindex="-1">Notes &amp; Export</button>
+          </div>
+
+          <section id="panel-recipe" role="tabpanel" aria-labelledby="tab-recipe" class="tab-panel">
+            <div id="recipe-content"></div>
+          </section>
+
+          <section id="panel-transcript" role="tabpanel" aria-labelledby="tab-transcript" class="tab-panel" hidden>
+            <div class="prompt-banner">
+              <span class="prompt-label">Transcription prompt used</span>
+              <p id="used-prompt-text" class="prompt-quote"></p>
+            </div>
+
+            <div class="transcript-toolbar">
+              <h3>Timestamped Transcript</h3>
+              <div class="transcript-actions">
+                <button type="button" id="copy-transcript-btn" class="btn btn-secondary btn-sm">Copy</button>
+                <button type="button" id="toggle-edit-transcript-btn" class="btn btn-secondary btn-sm">Edit / Paste Manually</button>
+              </div>
+            </div>
+
+            <div id="transcript-segments" class="transcript-segments"></div>
+
+            <form id="manual-transcript-form" class="manual-transcript-form" hidden>
+              <label for="manual-transcript-input">Edit or paste verbatim transcript (one timestamped line per entry, e.g. <code>[00:05] Start by...</code>)</label>
+              <textarea id="manual-transcript-input" name="transcript_raw" rows="12"></textarea>
+              <div class="form-row-end">
+                <button type="button" id="cancel-edit-transcript-btn" class="btn btn-secondary btn-sm">Cancel</button>
+                <button type="submit" class="btn btn-primary btn-sm">Save &amp; Extract Recipe</button>
+              </div>
+            </form>
+          </section>
+
+          <section id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" class="tab-panel" hidden>
+            <form id="notes-form" class="notes-form">
+              <label for="recipe-notes-input">Personal cooking notes</label>
+              <textarea id="recipe-notes-input" name="notes" rows="6" placeholder="Substitutions, oven tweaks, serving ideas…"></textarea>
+              <div class="form-row-end">
+                <button type="submit" class="btn btn-primary btn-sm">Save Notes</button>
+              </div>
+            </form>
+
+            <div class="export-block">
+              <h3>Markdown Export</h3>
+              <pre id="markdown-preview" class="markdown-preview"></pre>
+            </div>
+          </section>
+        </div>
+      </article>
+    </main>
+  </div>
+
+  <!-- Settings Modal Dialog -->
+  <dialog id="settings-dialog" class="settings-dialog" closedby="any" aria-labelledby="settings-title">
+    <div class="dialog-header">
+      <h1 id="settings-title">Settings</h1>
+      <form method="dialog">
+        <button type="submit" class="icon-btn" aria-label="Close settings">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </form>
+    </div>
+
+    <form id="settings-form" class="settings-form" method="POST" action="/api/settings">
+      <fieldset class="settings-section">
+        <legend>Gemini AI</legend>
+
+        <div class="field">
+          <label for="gemini-api-key">Gemini API key</label>
+          <div class="secret-input-row">
+            <input
+              type="password"
+              id="gemini-api-key"
+              name="gemini_api_key"
+              autocomplete="new-password"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="Paste AIza… key from Google AI Studio"
+              aria-describedby="gemini-key-help"
+            >
+            <button type="button" id="toggle-key-btn" class="btn btn-secondary btn-sm" aria-pressed="false" aria-label="Show API key">
+              Show
+            </button>
+            <button type="button" id="clear-key-btn" class="btn btn-secondary btn-sm" hidden>
+              Clear
+            </button>
+          </div>
+          <span id="gemini-key-help" class="hint">Stored locally in <code>data/config.json</code> (0600 permissions, gitignored). Never committed to GitHub.</span>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="gemini-model">Gemini model</label>
+            <input type="text" id="gemini-model" name="gemini_model" list="gemini-model-options" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+            <datalist id="gemini-model-options">
+              <option value="gemini-2.5-flash"></option>
+              <option value="gemini-2.5-pro"></option>
+              <option value="gemini-2.0-flash"></option>
+            </datalist>
+          </div>
+          <div class="field field-align-end">
+            <button type="button" id="test-gemini-btn" class="btn btn-secondary">Test Gemini Connection</button>
+          </div>
+        </div>
+        <p id="gemini-test-result" class="hint" role="status"></p>
+
+        <div class="field">
+          <div class="label-row">
+            <label for="transcript-prompt">Verbatim transcription prompt</label>
+            <button type="button" id="reset-prompt-btn" class="link-btn">Reset default</button>
+          </div>
+          <textarea id="transcript-prompt" name="transcript_prompt" rows="3" required></textarea>
+        </div>
+
+        <div class="checkbox-row">
+          <input type="checkbox" id="include-caption-context" name="include_caption_context">
+          <label for="include-caption-context">Also pass video caption/description when extracting the recipe</label>
+        </div>
+      </fieldset>
+
+      <fieldset class="settings-section">
+        <legend>TikTok Access (Optional)</legend>
+        <p class="hint">
+          Public TikTok videos usually download with no credentials at all. For private or login-gated videos,
+          <code>yt-dlp</code> uses session cookies rather than your raw password — safer and compatible with 2FA.
+        </p>
+
+        <fieldset class="radio-group">
+          <legend class="sub-legend">Cookie source</legend>
+          <div class="radio-row">
+            <input type="radio" id="cookie-mode-none" name="tiktok_cookie_mode" value="none">
+            <label for="cookie-mode-none">None (public videos)</label>
+          </div>
+          <div class="radio-row">
+            <input type="radio" id="cookie-mode-browser" name="tiktok_cookie_mode" value="browser">
+            <label for="cookie-mode-browser">Read session cookies from my browser</label>
+          </div>
+          <div class="radio-row">
+            <input type="radio" id="cookie-mode-file" name="tiktok_cookie_mode" value="cookies_file">
+            <label for="cookie-mode-file">Use a Netscape <code>cookies.txt</code> file</label>
+          </div>
+        </fieldset>
+
+        <div id="browser-cookie-fields" class="field" hidden>
+          <label for="tiktok-browser">Browser</label>
+          <select id="tiktok-browser" name="tiktok_browser">
+            <option value="chrome">Chrome</option>
+            <option value="safari">Safari</option>
+            <option value="firefox">Firefox</option>
+            <option value="edge">Edge</option>
+            <option value="brave">Brave</option>
+            <option value="opera">Opera</option>
+          </select>
+        </div>
+
+        <div id="file-cookie-fields" class="cookie-file-fields" hidden>
+          <div class="field">
+            <label for="tiktok-cookies-file-path">Path to <code>cookies.txt</code> (optional)</label>
+            <input type="text" id="tiktok-cookies-file-path" name="tiktok_cookies_file_path" placeholder="/Users/you/Downloads/tiktok-cookies.txt" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="tiktok-cookies-content">Or paste <code>cookies.txt</code> contents (stored locally as <code>data/tiktok_cookies.txt</code>)</label>
+            <textarea id="tiktok-cookies-content" name="tiktok_cookies_content" rows="4" placeholder="# Netscape HTTP Cookie File..."></textarea>
+            <div class="cookie-meta-row">
+              <span id="uploaded-cookies-status" class="hint"></span>
+              <button type="button" id="clear-cookies-btn" class="link-btn" hidden>Remove saved cookies</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="tiktok-username">TikTok handle (optional reference only)</label>
+          <input type="text" id="tiktok-username" name="tiktok_username" placeholder="@yourhandle" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false">
+        </div>
+      </fieldset>
+
+      <fieldset class="settings-section">
+        <legend>Automation &amp; Environment</legend>
+        <div class="checkbox-row">
+          <input type="checkbox" id="auto-transcribe" name="auto_transcribe">
+          <label for="auto-transcribe">Automatically transcribe and extract recipe after downloading</label>
+        </div>
+        <div class="checkbox-row">
+          <input type="checkbox" id="save-audio-copy" name="save_audio_copy">
+          <label for="save-audio-copy">Also save a standalone <code>audio.m4a</code> copy via ffmpeg</label>
+        </div>
+        <dl id="env-status" class="env-status"></dl>
+      </fieldset>
+
+      <div class="dialog-footer">
+        <button type="button" id="settings-cancel-btn" class="btn btn-secondary" command="close" commandfor="settings-dialog">Cancel</button>
+        <button type="submit" id="save-settings-btn" class="btn btn-primary">Save Settings</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Delete Confirmation Modal -->
+  <dialog id="delete-dialog" class="confirm-dialog" aria-labelledby="delete-title">
+    <h1 id="delete-title">Delete saved recipe?</h1>
+    <p>This permanently deletes the local video, transcript, and recipe JSON from your disk.</p>
+    <form method="dialog" class="dialog-footer">
+      <button type="submit" value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
+      <button type="submit" value="delete" class="btn btn-danger">Delete Recipe</button>
+    </form>
+  </dialog>
+
+  <!-- Accessible Toast Notifications -->
+  <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
+  <p class="visually-hidden">Status announcements</p>
+  <div id="aria-announcer" class="visually-hidden" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

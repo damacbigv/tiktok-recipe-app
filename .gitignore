@@ -1,0 +1,26 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Local secrets & credentials
+.env
+.env.local
+cookies.txt
+*.cookies
+
+# Local downloaded videos, transcripts, config & saved recipes
+data/
+downloads/
+*.mp4
+*.m4a
+*.webm
+*.part
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

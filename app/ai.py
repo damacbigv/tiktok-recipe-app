@@ -1,0 +1,157 @@
+"""Google Gemini integration for verbatim transcription and recipe extraction."""
+
+from __future__ import annotations
+
+import mimetypes
+import time
+from pathlib import Path
+
+from google import genai
+from google.genai import types
+
+from app.config import AppConfig, DEFAULT_TRANSCRIPT_PROMPT, get_effective_gemini_key
+from app.models import ExtractedRecipe
+
+
+def _get_client(cfg: AppConfig) -> genai.Client:
+    api_key, _source = get_effective_gemini_key(cfg)
+    if not api_key:
+        raise RuntimeError(
+            "No Gemini API key configured. Open Settings to add your key (or set GEMINI_API_KEY in .env)."
+        )
+    return genai.Client(api_key=api_key)
+
+
+def test_gemini_connection(cfg: AppConfig) -> dict:
+    """Verify the configured Gemini API key and model respond cleanly."""
+    client = _get_client(cfg)
+    response = client.models.generate_content(
+        model=cfg.gemini_model,
+        contents="Reply with OK.",
+        config=types.GenerateContentConfig(temperature=0.0),
+    )
+    text = (response.text or "").strip()
+    return {
+        "ok": True,
+        "model": cfg.gemini_model,
+        "reply": text[:80],
+    }
+
+
+def transcribe_video_with_gemini(
+    video_path: Path,
+    cfg: AppConfig,
+    on_status=None,
+) -> str:
+    """Upload a local video to Gemini Files API and produce a verbatim timestamped transcript."""
+    if not video_path.is_file():
+        raise FileNotFoundError(f"Video file not found: {video_path}")
+
+    client = _get_client(cfg)
+    mime_type, _ = mimetypes.guess_type(str(video_path))
+    if not mime_type or not mime_type.startswith("video/"):
+        mime_type = "video/mp4"
+
+    if on_status:
+        on_status("uploading_to_ai", 45, "Uploading saved video to Gemini for transcription...")
+
+    uploaded = client.files.upload(
+        file=str(video_path),
+        config=types.UploadFileConfig(mime_type=mime_type),
+    )
+
+    try:
+        # Poll until the uploaded video finishes server-side processing
+        deadline = time.monotonic() + 300
+        while True:
+            state_obj = getattr(uploaded, "state", None)
+            state_name = getattr(state_obj, "name", str(state_obj or "")).upper()
+            if state_name == "ACTIVE":
+                break
+            if state_name == "FAILED":
+                raise RuntimeError("Gemini could not process the uploaded video file.")
+            if time.monotonic() > deadline:
+                raise RuntimeError("Timed out waiting for Gemini to process the uploaded video.")
+            time.sleep(2.0)
+            uploaded = client.files.get(name=uploaded.name)
+
+        if on_status:
+            on_status("transcribing", 65, "Generating verbatim transcript with timestamps...")
+
+        prompt = (cfg.transcript_prompt or DEFAULT_TRANSCRIPT_PROMPT).strip()
+        response = client.models.generate_content(
+            model=cfg.gemini_model,
+            contents=[uploaded, prompt],
+            config=types.GenerateContentConfig(temperature=0.1),
+        )
+        transcript = (response.text or "").strip()
+        if not transcript:
+            raise RuntimeError("Gemini returned an empty transcript.")
+        return transcript
+    finally:
+        try:
+            if getattr(uploaded, "name", None):
+                client.files.delete(name=uploaded.name)
+        except Exception:
+            pass
+
+
+def extract_recipe_from_transcript(
+    transcript: str,
+    cfg: AppConfig,
+    *,
+    caption_context: str = "",
+) -> ExtractedRecipe:
+    """Read the verbatim transcript and extract structured ingredients and step-by-step instructions."""
+    cleaned = transcript.strip()
+    if not cleaned:
+        raise ValueError("Transcript is empty. Cannot extract recipe.")
+
+    client = _get_client(cfg)
+
+    system_instruction = (
+        "You are an expert culinary editor. Read the provided verbatim video transcript "
+        "carefully and convert it into a clear, accurate, structured recipe with ingredients "
+        "and step-by-step instructions.\n"
+        "- Ground every ingredient, quantity, temperature, and step in the transcript.\n"
+        "- Do NOT invent hidden ingredients or pretend an unstated measurement was spoken.\n"
+        "- If an amount, oven temperature, or timing is omitted or vague in the transcript "
+        "(e.g., 'a little bit', 'bake until bubbly'), capture it faithfully and note any "
+        "missing details in `missing_or_assumed_details`.\n"
+        "- Preserve timestamps from the transcript on matching steps (`MM:SS`).\n"
+        "- Keep steps chronological, concise, and easy to follow while cooking."
+    )
+
+    user_parts = [
+        "Please read the following video transcript and provide the ingredients and step-by-step instructions to make the dish.",
+        "",
+        "### Verbatim Transcript",
+        cleaned,
+    ]
+    if cfg.include_caption_context and caption_context.strip():
+        user_parts.extend(
+            [
+                "",
+                "### Optional Video Caption Context",
+                caption_context.strip(),
+            ]
+        )
+
+    response = client.models.generate_content(
+        model=cfg.gemini_model,
+        contents="\n".join(user_parts),
+        config=types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            temperature=0.2,
+            response_mime_type="application/json",
+            response_schema=ExtractedRecipe,
+        ),
+    )
+
+    parsed = getattr(response, "parsed", None)
+    if isinstance(parsed, ExtractedRecipe):
+        return parsed
+    raw_text = (response.text or "").strip()
+    if not raw_text:
+        raise RuntimeError("Gemini returned an empty recipe response.")
+    return ExtractedRecipe.model_validate_json(raw_text)
