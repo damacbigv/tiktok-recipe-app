@@ -70,6 +70,15 @@ class VideoMetadata(BaseModel):
     subtitle_text: str = ""
 
 
+class TokenUsage(BaseModel):
+    transcription_input_tokens: int = 0
+    transcription_output_tokens: int = 0
+    recipe_input_tokens: int = 0
+    recipe_output_tokens: int = 0
+    total_tokens: int = 0
+    is_local_free: bool = False
+
+
 RecipeStatus = Literal["downloaded", "transcribed", "complete", "error"]
 
 
@@ -85,6 +94,7 @@ class RecipeRecord(BaseModel):
     transcript_segments: list[TranscriptSegment] = Field(default_factory=list)
     recipe: ExtractedRecipe | None = None
     model_used: str = ""
+    token_usage: TokenUsage | None = None
     notes: str = ""
     error_message: str = ""
 

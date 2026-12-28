@@ -38,12 +38,21 @@ def test_gemini_connection(cfg: AppConfig) -> dict:
     }
 
 
-def transcribe_video_with_gemini(
+def _extract_usage_counts(response) -> tuple[int, int]:
+    usage = getattr(response, "usage_metadata", None)
+    if not usage:
+        return 0, 0
+    in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
+    out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
+    return in_tok, out_tok
+
+
+def transcribe_video_with_gemini_usage(
     video_path: Path,
     cfg: AppConfig,
     on_status=None,
-) -> str:
-    """Upload a local video to Gemini Files API and produce a verbatim timestamped transcript."""
+) -> tuple[str, int, int]:
+    """Upload a local video to Gemini Files API and return (transcript, input_tokens, output_tokens)."""
     if not video_path.is_file():
         raise FileNotFoundError(f"Video file not found: {video_path}")
 
@@ -87,7 +96,8 @@ def transcribe_video_with_gemini(
         transcript = (response.text or "").strip()
         if not transcript:
             raise RuntimeError("Gemini returned an empty transcript.")
-        return transcript
+        in_tok, out_tok = _extract_usage_counts(response)
+        return transcript, in_tok, out_tok
     finally:
         try:
             if getattr(uploaded, "name", None):
@@ -96,13 +106,23 @@ def transcribe_video_with_gemini(
             pass
 
 
-def extract_recipe_from_transcript(
+def transcribe_video_with_gemini(
+    video_path: Path,
+    cfg: AppConfig,
+    on_status=None,
+) -> str:
+    """Upload a local video to Gemini Files API and produce a verbatim timestamped transcript."""
+    transcript, _in_tok, _out_tok = transcribe_video_with_gemini_usage(video_path, cfg, on_status=on_status)
+    return transcript
+
+
+def extract_recipe_from_transcript_usage(
     transcript: str,
     cfg: AppConfig,
     *,
     caption_context: str = "",
-) -> ExtractedRecipe:
-    """Read the verbatim transcript and extract structured ingredients and step-by-step instructions."""
+) -> tuple[ExtractedRecipe, int, int]:
+    """Read the verbatim transcript and return (recipe, input_tokens, output_tokens)."""
     cleaned = transcript.strip()
     if not cleaned:
         raise ValueError("Transcript is empty. Cannot extract recipe.")
@@ -148,10 +168,24 @@ def extract_recipe_from_transcript(
         ),
     )
 
+    in_tok, out_tok = _extract_usage_counts(response)
     parsed = getattr(response, "parsed", None)
     if isinstance(parsed, ExtractedRecipe):
-        return parsed
+        return parsed, in_tok, out_tok
     raw_text = (response.text or "").strip()
     if not raw_text:
         raise RuntimeError("Gemini returned an empty recipe response.")
-    return ExtractedRecipe.model_validate_json(raw_text)
+    return ExtractedRecipe.model_validate_json(raw_text), in_tok, out_tok
+
+
+def extract_recipe_from_transcript(
+    transcript: str,
+    cfg: AppConfig,
+    *,
+    caption_context: str = "",
+) -> ExtractedRecipe:
+    """Read the verbatim transcript and extract structured ingredients and step-by-step instructions."""
+    recipe, _in_tok, _out_tok = extract_recipe_from_transcript_usage(
+        transcript, cfg, caption_context=caption_context
+    )
+    return recipe

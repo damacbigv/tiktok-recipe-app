@@ -785,6 +785,10 @@ a {
   border-block-start: 1px solid var(--border);
 }
 
+.action-span-2 {
+  grid-column: span 2;
+}
+
 /* Content Column */
 .content-column {
   display: flex;
@@ -1373,6 +1377,66 @@ dialog::backdrop {
   border-radius: var(--radius-sm);
   background: var(--bg);
   border: 1px solid var(--border);
+}
+
+.dialog-header-compact {
+  padding: 0 0 0.75rem;
+  margin-block-end: 0.9rem;
+}
+
+.provider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.pdf-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.radio-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.radio-card:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.radio-card input[type="radio"] {
+  margin-block-start: 0.25rem;
+  flex-shrink: 0;
+}
+
+.radio-card span {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.radio-card strong {
+  font-size: 0.9rem;
+}
+
+.radio-card small {
+  font-size: 0.79rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.pdf-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
 }
 
 .cookie-meta-row {

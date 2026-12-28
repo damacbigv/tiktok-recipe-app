@@ -5,15 +5,15 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.ai import (
-    extract_recipe_from_transcript,
+    extract_recipe_from_transcript_usage,
     test_gemini_connection,
-    transcribe_video_with_gemini,
+    transcribe_video_with_gemini_usage,
 )
 from app.config import (
     DEFAULT_TRANSCRIPT_PROMPT,
@@ -34,12 +34,21 @@ from app.downloader import (
     validate_tiktok_url,
 )
 from app.jobs import JobManager
+from app.local_ai import (
+    check_ollama_status,
+    check_whisper_status,
+    extract_recipe_basic_local,
+    extract_recipe_with_ollama,
+    transcribe_video_with_local_whisper,
+)
 from app.models import (
     ManualTranscriptRequest,
     ProcessRequest,
     RecipeRecord,
     ReprocessRequest,
+    TokenUsage,
 )
+from app.pdf_export import PdfLayout, generate_recipe_pdf
 from app.storage import (
     delete_recipe,
     get_recipe_dir,
@@ -83,6 +92,29 @@ async def add_security_headers(request: Request, call_next) -> Response:
         "form-action 'self'"
     )
     return response
+
+
+def _run_transcription(video_path: Path, cfg, on_status) -> tuple[str, int, int, str]:
+    """Run configured transcription engine and return (transcript, in_tokens, out_tokens, model_label)."""
+    if cfg.transcription_provider == "whisper_local":
+        text = transcribe_video_with_local_whisper(video_path, cfg, on_status=on_status)
+        return text, 0, 0, f"local-whisper:{cfg.local_whisper_model}"
+    text, in_tok, out_tok = transcribe_video_with_gemini_usage(video_path, cfg, on_status=on_status)
+    return text, in_tok, out_tok, cfg.gemini_model
+
+
+def _run_recipe_extraction(transcript: str, cfg, *, caption_context: str = "", title_hint: str = "") -> tuple:
+    """Run configured recipe extraction engine and return (recipe, in_tokens, out_tokens, model_label)."""
+    if cfg.recipe_provider == "ollama":
+        recipe = extract_recipe_with_ollama(transcript, cfg, caption_context=caption_context)
+        return recipe, 0, 0, f"ollama:{cfg.ollama_model}"
+    if cfg.recipe_provider == "basic_local":
+        recipe = extract_recipe_basic_local(transcript, title_hint=title_hint)
+        return recipe, 0, 0, "basic-local-parser"
+    recipe, in_tok, out_tok = extract_recipe_from_transcript_usage(
+        transcript, cfg, caption_context=caption_context
+    )
+    return recipe, in_tok, out_tok, cfg.gemini_model
 
 
 def _run_process_pipeline(job_id: str, url: str, force_redownload: bool, run_ai: bool) -> None:
@@ -129,6 +161,7 @@ def _run_process_pipeline(job_id: str, url: str, force_redownload: bool, run_ai:
                 transcript_segments=existing.transcript_segments if existing and not force_redownload else [],
                 recipe=existing.recipe if existing and not force_redownload else None,
                 model_used=existing.model_used if existing and not force_redownload else "",
+                token_usage=existing.token_usage if existing and not force_redownload else None,
                 notes=existing.notes if existing else "",
             )
             save_recipe(record)
@@ -144,6 +177,7 @@ def _run_process_pipeline(job_id: str, url: str, force_redownload: bool, run_ai:
             )
 
         gemini_key, _ = get_effective_gemini_key(cfg)
+        needs_gemini = (cfg.transcription_provider == "gemini") or (cfg.recipe_provider == "gemini")
         want_ai = run_ai and cfg.auto_transcribe
         if not want_ai:
             jobs.update(
@@ -155,13 +189,13 @@ def _run_process_pipeline(job_id: str, url: str, force_redownload: bool, run_ai:
             )
             return
 
-        if not gemini_key:
+        if needs_gemini and not gemini_key:
             jobs.update(
                 job_id,
                 recipe_id=record.id,
                 stage="completed",
                 progress_percent=100,
-                message="Video saved locally. Add your Gemini API key in Settings to transcribe & extract the recipe.",
+                message="Video saved locally. Add a Gemini API key or switch to Free Local Mode in Settings.",
             )
             return
 
@@ -170,30 +204,51 @@ def _run_process_pipeline(job_id: str, url: str, force_redownload: bool, run_ai:
         def _on_status(stage, pct, msg):
             jobs.update(job_id, recipe_id=record.id, stage=stage, progress_percent=pct, message=msg)
 
-        transcript = transcribe_video_with_gemini(video_path, cfg, on_status=_on_status)
-        record.transcript_prompt = cfg.transcript_prompt or DEFAULT_TRANSCRIPT_PROMPT
+        transcript, tr_in, tr_out, tr_model = _run_transcription(video_path, cfg, _on_status)
+        record.transcript_prompt = (
+            cfg.transcript_prompt or DEFAULT_TRANSCRIPT_PROMPT
+            if cfg.transcription_provider == "gemini"
+            else f"Local Whisper ({cfg.local_whisper_model}) verbatim timestamped transcription"
+        )
         record.transcript_raw = transcript
         record.transcript_segments = parse_transcript_segments(transcript)
         record.status = "transcribed"
-        record.model_used = cfg.gemini_model
+        record.model_used = tr_model
         record.error_message = ""
         save_recipe(record)
 
+        extract_label = (
+            f"Ollama ({cfg.ollama_model})"
+            if cfg.recipe_provider == "ollama"
+            else "Basic Local Parser"
+            if cfg.recipe_provider == "basic_local"
+            else f"Gemini ({cfg.gemini_model})"
+        )
         jobs.update(
             job_id,
             recipe_id=record.id,
             stage="extracting_recipe",
             progress_percent=85,
-            message="Reading transcript and extracting ingredients & steps...",
+            message=f"Reading transcript with {extract_label}...",
         )
-        extracted = extract_recipe_from_transcript(
+        extracted, rp_in, rp_out, rp_model = _run_recipe_extraction(
             transcript,
             cfg,
             caption_context=record.metadata.description or record.metadata.title,
+            title_hint=record.metadata.title,
         )
         record.recipe = extracted
         record.status = "complete"
-        record.model_used = cfg.gemini_model
+        record.model_used = tr_model if tr_model == rp_model else f"{tr_model} + {rp_model}"
+        total_tok = tr_in + tr_out + rp_in + rp_out
+        record.token_usage = TokenUsage(
+            transcription_input_tokens=tr_in,
+            transcription_output_tokens=tr_out,
+            recipe_input_tokens=rp_in,
+            recipe_output_tokens=rp_out,
+            total_tokens=total_tok,
+            is_local_free=(total_tok == 0),
+        )
         record.error_message = ""
 
         jobs.update(job_id, recipe_id=record.id, stage="saving", progress_percent=95, message="Saving recipe locally...")
@@ -233,6 +288,12 @@ def _run_reprocess_pipeline(job_id: str, recipe_id: str, run_transcribe: bool, r
             raise RuntimeError("Recipe not found.")
         recipe_dir = get_recipe_dir(recipe_id)
 
+        tr_in = record.token_usage.transcription_input_tokens if record.token_usage else 0
+        tr_out = record.token_usage.transcription_output_tokens if record.token_usage else 0
+        rp_in = record.token_usage.recipe_input_tokens if record.token_usage else 0
+        rp_out = record.token_usage.recipe_output_tokens if record.token_usage else 0
+        tr_model = record.model_used
+
         if run_transcribe:
             video_path = recipe_dir / record.metadata.local_video_filename
             if not video_path.is_file():
@@ -241,33 +302,54 @@ def _run_reprocess_pipeline(job_id: str, recipe_id: str, run_transcribe: bool, r
             def _on_status(stage, pct, msg):
                 jobs.update(job_id, recipe_id=recipe_id, stage=stage, progress_percent=pct, message=msg)
 
-            transcript = transcribe_video_with_gemini(video_path, cfg, on_status=_on_status)
-            record.transcript_prompt = cfg.transcript_prompt or DEFAULT_TRANSCRIPT_PROMPT
+            transcript, tr_in, tr_out, tr_model = _run_transcription(video_path, cfg, _on_status)
+            record.transcript_prompt = (
+                cfg.transcript_prompt or DEFAULT_TRANSCRIPT_PROMPT
+                if cfg.transcription_provider == "gemini"
+                else f"Local Whisper ({cfg.local_whisper_model}) verbatim timestamped transcription"
+            )
             record.transcript_raw = transcript
             record.transcript_segments = parse_transcript_segments(transcript)
             record.status = "transcribed"
-            record.model_used = cfg.gemini_model
+            record.model_used = tr_model
             record.error_message = ""
             save_recipe(record)
 
         if run_recipe:
             if not record.transcript_raw.strip():
                 raise RuntimeError("No transcript available yet. Transcribe the video or paste a transcript first.")
+            extract_label = (
+                f"Ollama ({cfg.ollama_model})"
+                if cfg.recipe_provider == "ollama"
+                else "Basic Local Parser"
+                if cfg.recipe_provider == "basic_local"
+                else f"Gemini ({cfg.gemini_model})"
+            )
             jobs.update(
                 job_id,
                 recipe_id=recipe_id,
                 stage="extracting_recipe",
                 progress_percent=82,
-                message="Reading transcript and extracting ingredients & steps...",
+                message=f"Reading transcript with {extract_label}...",
             )
-            extracted = extract_recipe_from_transcript(
+            extracted, rp_in, rp_out, rp_model = _run_recipe_extraction(
                 record.transcript_raw,
                 cfg,
                 caption_context=record.metadata.description or record.metadata.title,
+                title_hint=record.metadata.title,
             )
             record.recipe = extracted
             record.status = "complete"
-            record.model_used = cfg.gemini_model
+            record.model_used = rp_model if not run_transcribe else (tr_model if tr_model == rp_model else f"{tr_model} + {rp_model}")
+            total_tok = tr_in + tr_out + rp_in + rp_out
+            record.token_usage = TokenUsage(
+                transcription_input_tokens=tr_in,
+                transcription_output_tokens=tr_out,
+                recipe_input_tokens=rp_in,
+                recipe_output_tokens=rp_out,
+                total_tokens=total_tok,
+                is_local_free=(total_tok == 0),
+            )
             record.error_message = ""
             save_recipe(record)
 
@@ -314,6 +396,15 @@ def put_settings(payload: SettingsUpdate):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return to_public_settings(cfg, is_yt_dlp_available(), is_ffmpeg_available())
+
+
+@app.get("/api/local-ai/status")
+def get_local_ai_status():
+    cfg = load_config()
+    return {
+        "whisper": check_whisper_status(),
+        "ollama": check_ollama_status(cfg.ollama_base_url),
+    }
 
 
 @app.post("/api/settings/test-gemini")
@@ -432,6 +523,39 @@ def api_recipe_markdown(recipe_id: str):
         headers={
             "Content-Disposition": f'attachment; filename="recipe-{validate_recipe_id(recipe_id)}.md"'
         },
+    )
+
+
+@app.get("/api/recipes/{recipe_id}/pdf")
+def api_recipe_pdf(
+    recipe_id: str,
+    layout: PdfLayout = Query(default="multipage"),
+    include_transcript: bool = Query(default=True),
+    include_notes: bool = Query(default=True),
+    include_thumbnail: bool = Query(default=True),
+):
+    try:
+        record = load_recipe(recipe_id)
+        recipe_dir = get_recipe_dir(recipe_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if record is None:
+        raise HTTPException(status_code=404, detail="Recipe not found.")
+
+    pdf_bytes = generate_recipe_pdf(
+        record,
+        recipe_dir,
+        layout=layout,
+        include_transcript=include_transcript,
+        include_notes=include_notes,
+        include_thumbnail=include_thumbnail,
+    )
+    safe_id = validate_recipe_id(recipe_id)
+    filename = f"recipe-{safe_id}-{layout}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

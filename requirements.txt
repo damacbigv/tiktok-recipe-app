@@ -5,3 +5,7 @@ pydantic>=2.9.0
 python-multipart>=0.0.12
 python-dotenv>=1.0.0
 yt-dlp>=2025.1.0
+reportlab>=4.0.0
+pillow>=10.0.0
+# Optional free local transcription (no API key, 0 cloud tokens):
+# faster-whisper>=1.1.0

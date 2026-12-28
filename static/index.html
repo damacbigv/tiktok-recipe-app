@@ -154,6 +154,7 @@
               <span id="meta-creator" class="meta-creator"></span>
               <span id="meta-duration" class="meta-chip"></span>
               <span id="meta-filesize" class="meta-chip"></span>
+              <span id="meta-tokens" class="meta-chip" hidden></span>
             </div>
             <p id="meta-caption" class="meta-caption"></p>
             <div class="meta-links">
@@ -164,10 +165,11 @@
             <div class="action-grid">
               <button type="button" id="rerun-ai-btn" class="btn btn-primary btn-sm">Transcribe &amp; Extract</button>
               <button type="button" id="extract-only-btn" class="btn btn-secondary btn-sm">Re-extract from Transcript</button>
+              <button type="button" id="save-pdf-btn" class="btn btn-secondary btn-sm" command="show-modal" commandfor="pdf-dialog">Save PDF</button>
+              <button type="button" id="print-btn" class="btn btn-secondary btn-sm">Print</button>
               <button type="button" id="copy-md-btn" class="btn btn-secondary btn-sm">Copy Markdown</button>
               <a id="download-md-link" href="#" class="btn btn-secondary btn-sm">Download .md</a>
-              <button type="button" id="print-btn" class="btn btn-secondary btn-sm">Print</button>
-              <button type="button" id="delete-recipe-btn" class="btn btn-danger btn-sm">Delete</button>
+              <button type="button" id="delete-recipe-btn" class="btn btn-danger btn-sm action-span-2">Delete Recipe</button>
             </div>
           </div>
         </div>
@@ -254,48 +256,98 @@
 
     <form id="settings-form" class="settings-form" method="POST" action="/api/settings">
       <fieldset class="settings-section">
-        <legend>Gemini AI</legend>
+        <legend>AI Providers (Gemini or Free Local)</legend>
 
         <div class="field">
-          <label for="gemini-api-key">Gemini API key</label>
-          <div class="secret-input-row">
-            <input
-              type="password"
-              id="gemini-api-key"
-              name="gemini_api_key"
-              autocomplete="new-password"
-              autocorrect="off"
-              autocapitalize="none"
-              spellcheck="false"
-              placeholder="Paste AIza… key from Google AI Studio"
-              aria-describedby="gemini-key-help"
-            >
-            <button type="button" id="toggle-key-btn" class="btn btn-secondary btn-sm" aria-pressed="false" aria-label="Show API key">
-              Show
-            </button>
-            <button type="button" id="clear-key-btn" class="btn btn-secondary btn-sm" hidden>
-              Clear
-            </button>
-          </div>
-          <span id="gemini-key-help" class="hint">Stored locally in <code>data/config.json</code> (0600 permissions, gitignored). Never committed to GitHub.</span>
+          <label for="transcription-provider">Transcription engine</label>
+          <select id="transcription-provider" name="transcription_provider">
+            <option value="gemini">Gemini API (fast, best accuracy — uses video tokens)</option>
+            <option value="whisper_local">Local Whisper (free, no API key, 0 cloud tokens — slower)</option>
+          </select>
         </div>
 
-        <div class="field-row">
-          <div class="field">
-            <label for="gemini-model">Gemini model</label>
-            <input type="text" id="gemini-model" name="gemini_model" list="gemini-model-options" autocorrect="off" autocapitalize="none" spellcheck="false" required>
-            <datalist id="gemini-model-options">
-              <option value="gemini-3.5-flash-lite"></option>
-              <option value="gemini-3.5-flash"></option>
-              <option value="gemini-3.8-flash"></option>
-              <option value="gemini-3.6-flash"></option>
-            </datalist>
-          </div>
-          <div class="field field-align-end">
-            <button type="button" id="test-gemini-btn" class="btn btn-secondary">Test Gemini Connection</button>
-          </div>
+        <div class="field">
+          <label for="recipe-provider">Recipe extraction engine</label>
+          <select id="recipe-provider" name="recipe_provider">
+            <option value="gemini">Gemini API (fast, best quality — ~1k text tokens)</option>
+            <option value="ollama">Local Ollama LLM (free, no API key, 0 cloud tokens — slower)</option>
+            <option value="basic_local">Basic Local Parser (instant, free, no install — draft quality)</option>
+          </select>
         </div>
-        <p id="gemini-test-result" class="hint" role="status"></p>
+
+        <div id="whisper-local-fields" class="cookie-file-fields" hidden>
+          <div class="field">
+            <label for="local-whisper-model">Local Whisper model size</label>
+            <select id="local-whisper-model" name="local_whisper_model">
+              <option value="tiny">tiny (fastest, lower accuracy)</option>
+              <option value="base">base (balanced default)</option>
+              <option value="small">small (better accuracy, slower)</option>
+              <option value="medium">medium (best local accuracy, slowest)</option>
+            </select>
+          </div>
+          <p id="whisper-status-text" class="hint"></p>
+        </div>
+
+        <div id="ollama-local-fields" class="cookie-file-fields" hidden>
+          <div class="field-row">
+            <div class="field">
+              <label for="ollama-base-url">Ollama URL</label>
+              <input type="text" id="ollama-base-url" name="ollama_base_url" placeholder="http://127.0.0.1:11434" autocorrect="off" autocapitalize="none" spellcheck="false">
+            </div>
+            <div class="field field-align-end">
+              <button type="button" id="refresh-local-ai-btn" class="btn btn-secondary">Check Local</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="ollama-model">Ollama model</label>
+            <input type="text" id="ollama-model" name="ollama_model" list="ollama-model-options" placeholder="llama3.2" autocorrect="off" autocapitalize="none" spellcheck="false">
+            <datalist id="ollama-model-options"></datalist>
+          </div>
+          <p id="ollama-status-text" class="hint"></p>
+        </div>
+
+        <div id="gemini-provider-fields" class="provider-group">
+          <div class="field">
+            <label for="gemini-api-key">Gemini API key</label>
+            <div class="secret-input-row">
+              <input
+                type="password"
+                id="gemini-api-key"
+                name="gemini_api_key"
+                autocomplete="new-password"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                placeholder="Paste AIza… key from Google AI Studio"
+                aria-describedby="gemini-key-help"
+              >
+              <button type="button" id="toggle-key-btn" class="btn btn-secondary btn-sm" aria-pressed="false" aria-label="Show API key">
+                Show
+              </button>
+              <button type="button" id="clear-key-btn" class="btn btn-secondary btn-sm" hidden>
+                Clear
+              </button>
+            </div>
+            <span id="gemini-key-help" class="hint">Stored locally in <code>data/config.json</code> (0600 permissions, gitignored). Never committed to GitHub.</span>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="gemini-model">Gemini model</label>
+              <input type="text" id="gemini-model" name="gemini_model" list="gemini-model-options" autocorrect="off" autocapitalize="none" spellcheck="false">
+              <datalist id="gemini-model-options">
+                <option value="gemini-3.5-flash-lite"></option>
+                <option value="gemini-3.5-flash"></option>
+                <option value="gemini-3.8-flash"></option>
+                <option value="gemini-3.6-flash"></option>
+              </datalist>
+            </div>
+            <div class="field field-align-end">
+              <button type="button" id="test-gemini-btn" class="btn btn-secondary">Test Gemini Connection</button>
+            </div>
+          </div>
+          <p id="gemini-test-result" class="hint" role="status"></p>
+        </div>
 
         <div class="field">
           <div class="label-row">
@@ -383,6 +435,61 @@
       <div class="dialog-footer">
         <button type="button" id="settings-cancel-btn" class="btn btn-secondary" command="close" commandfor="settings-dialog">Cancel</button>
         <button type="submit" id="save-settings-btn" class="btn btn-primary">Save Settings</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- PDF Export Modal -->
+  <dialog id="pdf-dialog" class="confirm-dialog" closedby="any" aria-labelledby="pdf-title">
+    <div class="dialog-header dialog-header-compact">
+      <h1 id="pdf-title">Save Recipe as PDF</h1>
+      <form method="dialog">
+        <button type="submit" class="icon-btn" aria-label="Close PDF options">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </form>
+    </div>
+
+    <form id="pdf-form" class="pdf-form">
+      <fieldset class="radio-group">
+        <legend class="sub-legend">Page layout</legend>
+        <label class="radio-card" for="pdf-layout-multipage">
+          <input type="radio" id="pdf-layout-multipage" name="pdf_layout" value="multipage" checked>
+          <span>
+            <strong>Multipage (US Letter)</strong>
+            <small>Smart pagination that keeps steps together for easy printing, with headers &amp; page numbers.</small>
+          </span>
+        </label>
+        <label class="radio-card" for="pdf-layout-continuous">
+          <input type="radio" id="pdf-layout-continuous" name="pdf_layout" value="continuous">
+          <span>
+            <strong>Continuous (single scrolling page)</strong>
+            <small>One tall seamless page with zero page breaks — ideal for phones, tablets, and digital cookbooks.</small>
+          </span>
+        </label>
+      </fieldset>
+
+      <div class="pdf-options">
+        <div class="checkbox-row">
+          <input type="checkbox" id="pdf-include-transcript" name="include_transcript" checked>
+          <label for="pdf-include-transcript">Include verbatim timestamped transcript</label>
+        </div>
+        <div class="checkbox-row">
+          <input type="checkbox" id="pdf-include-thumbnail" name="include_thumbnail" checked>
+          <label for="pdf-include-thumbnail">Include video thumbnail</label>
+        </div>
+        <div class="checkbox-row">
+          <input type="checkbox" id="pdf-include-notes" name="include_notes" checked>
+          <label for="pdf-include-notes">Include personal cooking notes</label>
+        </div>
+      </div>
+
+      <div class="dialog-footer">
+        <button type="button" class="btn btn-secondary" command="close" commandfor="pdf-dialog">Cancel</button>
+        <button type="submit" id="pdf-download-btn" class="btn btn-primary">Download PDF</button>
       </div>
     </form>
   </dialog>

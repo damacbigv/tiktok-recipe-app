@@ -26,12 +26,20 @@ DEFAULT_TRANSCRIPT_PROMPT = (
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 CookieMode = Literal["none", "browser", "cookies_file"]
+TranscriptionProvider = Literal["gemini", "whisper_local"]
+RecipeProvider = Literal["gemini", "ollama", "basic_local"]
+ALLOWED_WHISPER_MODELS = ("tiny", "base", "small", "medium")
 
 
 class AppConfig(BaseModel):
     gemini_api_key: str = ""
     gemini_model: str = DEFAULT_GEMINI_MODEL
     transcript_prompt: str = DEFAULT_TRANSCRIPT_PROMPT
+    transcription_provider: TranscriptionProvider = "gemini"
+    recipe_provider: RecipeProvider = "gemini"
+    local_whisper_model: str = "base"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "llama3.2"
     tiktok_cookie_mode: CookieMode = "none"
     tiktok_browser: str = "chrome"
     tiktok_cookies_file_path: str = ""
@@ -48,6 +56,11 @@ class PublicSettings(BaseModel):
     gemini_api_key_preview: str
     gemini_model: str
     transcript_prompt: str
+    transcription_provider: TranscriptionProvider
+    recipe_provider: RecipeProvider
+    local_whisper_model: str
+    ollama_base_url: str
+    ollama_model: str
     tiktok_cookie_mode: CookieMode
     tiktok_browser: str
     tiktok_cookies_file_path: str
@@ -66,6 +79,11 @@ class SettingsUpdate(BaseModel):
     clear_gemini_api_key: bool = False
     gemini_model: str | None = Field(default=None, min_length=1, max_length=100)
     transcript_prompt: str | None = Field(default=None, min_length=1, max_length=2000)
+    transcription_provider: TranscriptionProvider | None = None
+    recipe_provider: RecipeProvider | None = None
+    local_whisper_model: str | None = None
+    ollama_base_url: str | None = Field(default=None, max_length=300)
+    ollama_model: str | None = Field(default=None, max_length=120)
     tiktok_cookie_mode: CookieMode | None = None
     tiktok_browser: str | None = None
     tiktok_cookies_file_path: str | None = Field(default=None, max_length=1024)
@@ -177,6 +195,27 @@ def update_settings(payload: SettingsUpdate) -> AppConfig:
     if payload.transcript_prompt is not None:
         cfg.transcript_prompt = payload.transcript_prompt.strip() or DEFAULT_TRANSCRIPT_PROMPT
 
+    if payload.transcription_provider is not None:
+        cfg.transcription_provider = payload.transcription_provider
+
+    if payload.recipe_provider is not None:
+        cfg.recipe_provider = payload.recipe_provider
+
+    if payload.local_whisper_model is not None:
+        wm = payload.local_whisper_model.strip().lower()
+        if wm not in ALLOWED_WHISPER_MODELS:
+            raise ValueError(f"Unsupported Whisper model: {wm}")
+        cfg.local_whisper_model = wm
+
+    if payload.ollama_base_url is not None:
+        url = payload.ollama_base_url.strip().rstrip("/")
+        if url and not url.startswith(("http://", "https://")):
+            raise ValueError("Ollama URL must start with http:// or https://")
+        cfg.ollama_base_url = url or "http://127.0.0.1:11434"
+
+    if payload.ollama_model is not None:
+        cfg.ollama_model = payload.ollama_model.strip() or "llama3.2"
+
     if payload.tiktok_cookie_mode is not None:
         cfg.tiktok_cookie_mode = payload.tiktok_cookie_mode
 
@@ -220,6 +259,11 @@ def to_public_settings(cfg: AppConfig, yt_dlp_available: bool, ffmpeg_available:
         gemini_api_key_preview=mask_key(key),
         gemini_model=cfg.gemini_model,
         transcript_prompt=cfg.transcript_prompt,
+        transcription_provider=cfg.transcription_provider,
+        recipe_provider=cfg.recipe_provider,
+        local_whisper_model=cfg.local_whisper_model,
+        ollama_base_url=cfg.ollama_base_url,
+        ollama_model=cfg.ollama_model,
         tiktok_cookie_mode=cfg.tiktok_cookie_mode,
         tiktok_browser=cfg.tiktok_browser,
         tiktok_cookies_file_path=cfg.tiktok_cookies_file_path,

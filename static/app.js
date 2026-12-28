@@ -54,11 +54,13 @@ const el = {
   metaCreator: document.getElementById("meta-creator"),
   metaDuration: document.getElementById("meta-duration"),
   metaFilesize: document.getElementById("meta-filesize"),
+  metaTokens: document.getElementById("meta-tokens"),
   metaCaption: document.getElementById("meta-caption"),
   metaSourceLink: document.getElementById("meta-source-link"),
   metaStatusBadge: document.getElementById("meta-status-badge"),
   rerunAiBtn: document.getElementById("rerun-ai-btn"),
   extractOnlyBtn: document.getElementById("extract-only-btn"),
+  savePdfBtn: document.getElementById("save-pdf-btn"),
   copyMdBtn: document.getElementById("copy-md-btn"),
   downloadMdLink: document.getElementById("download-md-link"),
   printBtn: document.getElementById("print-btn"),
@@ -78,6 +80,18 @@ const el = {
   markdownPreview: document.getElementById("markdown-preview"),
   settingsDialog: document.getElementById("settings-dialog"),
   settingsForm: document.getElementById("settings-form"),
+  transcriptionProvider: document.getElementById("transcription-provider"),
+  recipeProvider: document.getElementById("recipe-provider"),
+  whisperLocalFields: document.getElementById("whisper-local-fields"),
+  localWhisperModel: document.getElementById("local-whisper-model"),
+  whisperStatusText: document.getElementById("whisper-status-text"),
+  ollamaLocalFields: document.getElementById("ollama-local-fields"),
+  ollamaBaseUrl: document.getElementById("ollama-base-url"),
+  ollamaModel: document.getElementById("ollama-model"),
+  ollamaModelOptions: document.getElementById("ollama-model-options"),
+  ollamaStatusText: document.getElementById("ollama-status-text"),
+  refreshLocalAiBtn: document.getElementById("refresh-local-ai-btn"),
+  geminiProviderFields: document.getElementById("gemini-provider-fields"),
   geminiApiKey: document.getElementById("gemini-api-key"),
   toggleKeyBtn: document.getElementById("toggle-key-btn"),
   clearKeyBtn: document.getElementById("clear-key-btn"),
@@ -99,6 +113,11 @@ const el = {
   autoTranscribe: document.getElementById("auto-transcribe"),
   saveAudioCopy: document.getElementById("save-audio-copy"),
   envStatus: document.getElementById("env-status"),
+  pdfDialog: document.getElementById("pdf-dialog"),
+  pdfForm: document.getElementById("pdf-form"),
+  pdfIncludeTranscript: document.getElementById("pdf-include-transcript"),
+  pdfIncludeThumbnail: document.getElementById("pdf-include-thumbnail"),
+  pdfIncludeNotes: document.getElementById("pdf-include-notes"),
   deleteDialog: document.getElementById("delete-dialog"),
   toastRegion: document.getElementById("toast-region"),
   ariaAnnouncer: document.getElementById("aria-announcer"),
@@ -274,12 +293,58 @@ function updateCookieModeVisibility() {
   el.fileCookieFields.hidden = mode !== "cookies_file";
 }
 
+function updateProviderVisibility() {
+  const tr = el.transcriptionProvider.value;
+  const rp = el.recipeProvider.value;
+  const needsGemini = tr === "gemini" || rp === "gemini";
+  el.geminiProviderFields.hidden = !needsGemini;
+  el.whisperLocalFields.hidden = tr !== "whisper_local";
+  el.ollamaLocalFields.hidden = rp !== "ollama";
+}
+
+async function refreshLocalAiStatus() {
+  try {
+    const info = await apiFetch("/api/local-ai/status");
+    if (info.whisper.available) {
+      el.whisperStatusText.textContent = `Ready (${info.whisper.backend} installed). Zero API key or cloud tokens.`;
+    } else {
+      el.whisperStatusText.textContent = `Not installed yet. Run in terminal: .venv/bin/${info.whisper.install_hint}`;
+    }
+
+    el.ollamaModelOptions.replaceChildren();
+    if (info.ollama.available) {
+      for (const name of info.ollama.models || []) {
+        el.ollamaModelOptions.append(makeEl("option", { value: name }));
+      }
+      el.ollamaStatusText.textContent =
+        info.ollama.models && info.ollama.models.length > 0
+          ? `Ollama running (${info.ollama.models.length} local model(s) detected).`
+          : `Ollama running, no models pulled yet. Run: ${info.ollama.install_hint}`;
+    } else {
+      el.ollamaStatusText.textContent = `Ollama not detected at ${info.ollama.base_url}. Install: ${info.ollama.install_hint}`;
+    }
+  } catch (err) {
+    el.whisperStatusText.textContent = `Could not check local tools: ${err.message}`;
+  }
+}
+
 function populateSettingsUI(settings) {
   state.settings = settings;
   state.clearGeminiKey = false;
   state.clearUploadedCookies = false;
 
-  if (settings.has_gemini_api_key) {
+  const usesGemini =
+    (settings.transcription_provider || "gemini") === "gemini" ||
+    (settings.recipe_provider || "gemini") === "gemini";
+
+  if (!usesGemini) {
+    el.aiStatusPill.className = "status-pill ready";
+    const label =
+      settings.recipe_provider === "ollama"
+        ? `Free Local · ${settings.ollama_model}`
+        : "Free Local Mode";
+    el.aiStatusText.textContent = label;
+  } else if (settings.has_gemini_api_key) {
     const srcLabel = settings.gemini_api_key_source === "env" ? "environment (.env)" : "local Settings";
     el.aiStatusPill.className = "status-pill ready";
     el.aiStatusText.textContent = `AI Ready · ${settings.gemini_model}`;
@@ -289,9 +354,15 @@ function populateSettingsUI(settings) {
     el.aiStatusPill.className = "status-pill warn";
     el.aiStatusText.textContent = "Add Gemini Key";
     el.geminiKeyHelp.textContent =
-      "No API key saved yet. Paste your Gemini API key from Google AI Studio (stored in gitignored data/config.json with 0600 permissions).";
+      "No API key saved yet. Paste your Gemini API key or switch to Free Local providers above.";
     el.clearKeyBtn.hidden = true;
   }
+
+  el.transcriptionProvider.value = settings.transcription_provider || "gemini";
+  el.recipeProvider.value = settings.recipe_provider || "gemini";
+  el.localWhisperModel.value = settings.local_whisper_model || "base";
+  el.ollamaBaseUrl.value = settings.ollama_base_url || "http://127.0.0.1:11434";
+  el.ollamaModel.value = settings.ollama_model || "llama3.2";
 
   el.geminiApiKey.value = "";
   el.geminiModel.value = settings.gemini_model || "gemini-3.5-flash-lite";
@@ -323,7 +394,9 @@ function populateSettingsUI(settings) {
     makeEl("dd", { text: settings.data_dir })
   );
 
+  updateProviderVisibility();
   updateCookieModeVisibility();
+  refreshLocalAiStatus();
 }
 
 async function loadSettings() {
@@ -465,6 +538,14 @@ function renderRecipeView(rec) {
   el.metaCreator.textContent = rec.metadata?.uploader ? `@${rec.metadata.uploader}` : "TikTok video";
   el.metaDuration.textContent = rec.metadata?.duration_string || "—";
   el.metaFilesize.textContent = formatBytes(rec.metadata?.video_size_bytes) || "MP4";
+  if (rec.token_usage) {
+    el.metaTokens.hidden = false;
+    el.metaTokens.textContent = rec.token_usage.is_local_free
+      ? "0 cloud tokens (Local)"
+      : `${(rec.token_usage.total_tokens / 1000).toFixed(1)}k tokens`;
+  } else {
+    el.metaTokens.hidden = true;
+  }
   el.metaCaption.textContent = rec.metadata?.title || rec.metadata?.description || "";
   el.metaSourceLink.href = rec.source_url;
   el.downloadMdLink.href = `/api/recipes/${encodeURIComponent(rec.id)}/markdown`;
@@ -474,7 +555,11 @@ function renderRecipeView(rec) {
 
   el.extractOnlyBtn.disabled = !rec.transcript_raw;
 
-  const needsKey = !state.settings?.has_gemini_api_key && rec.status === "downloaded";
+  const needsKey =
+    ((state.settings?.transcription_provider || "gemini") === "gemini" ||
+      (state.settings?.recipe_provider || "gemini") === "gemini") &&
+    !state.settings?.has_gemini_api_key &&
+    rec.status === "downloaded";
   el.aiMissingBanner.hidden = !needsKey;
 
   if (rec.error_message) {
@@ -884,6 +969,31 @@ el.copyTranscriptBtn.addEventListener("click", async () => {
 
 el.printBtn.addEventListener("click", () => window.print());
 
+el.pdfForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!state.activeRecipeId) return;
+  const checked = el.pdfForm.querySelector('input[name="pdf_layout"]:checked');
+  const layout = checked ? checked.value : "multipage";
+  const params = new URLSearchParams({
+    layout,
+    include_transcript: String(el.pdfIncludeTranscript.checked),
+    include_thumbnail: String(el.pdfIncludeThumbnail.checked),
+    include_notes: String(el.pdfIncludeNotes.checked),
+  });
+  const url = `/api/recipes/${encodeURIComponent(state.activeRecipeId)}/pdf?${params.toString()}`;
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `recipe-${state.activeRecipeId}-${layout}.pdf`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  el.pdfDialog.close();
+  showToast(
+    layout === "continuous" ? "Downloading continuous single-page PDF…" : "Downloading multipage printable PDF…",
+    "success"
+  );
+});
+
 el.deleteRecipeBtn.addEventListener("click", () => {
   if (!state.activeRecipeId) return;
   el.deleteDialog.showModal();
@@ -922,10 +1032,13 @@ el.manualTranscriptForm.addEventListener("submit", async (e) => {
   if (!state.activeRecipeId) return;
   const text = el.manualTranscriptInput.value.trim();
   if (!text) return;
+  const canExtract =
+    (state.settings?.recipe_provider || "gemini") !== "gemini" ||
+    Boolean(state.settings?.has_gemini_api_key);
   try {
     const res = await apiFetch(`/api/recipes/${encodeURIComponent(state.activeRecipeId)}/transcript`, {
       method: "POST",
-      body: JSON.stringify({ transcript_raw: text, extract_recipe: Boolean(state.settings?.has_gemini_api_key) }),
+      body: JSON.stringify({ transcript_raw: text, extract_recipe: canExtract }),
     });
     state.activeRecipe = res.recipe;
     renderRecipeView(res.recipe);
@@ -959,6 +1072,14 @@ el.notesForm.addEventListener("submit", async (e) => {
 // Settings interactions
 el.settingsForm.addEventListener("change", (e) => {
   if (e.target.name === "tiktok_cookie_mode") updateCookieModeVisibility();
+  if (e.target.name === "transcription_provider" || e.target.name === "recipe_provider") {
+    updateProviderVisibility();
+    refreshLocalAiStatus();
+  }
+});
+
+el.refreshLocalAiBtn.addEventListener("click", () => {
+  refreshLocalAiStatus();
 });
 
 el.toggleKeyBtn.addEventListener("click", () => {
@@ -999,6 +1120,11 @@ el.settingsForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const modeChecked = el.settingsForm.querySelector('input[name="tiktok_cookie_mode"]:checked');
   const payload = {
+    transcription_provider: el.transcriptionProvider.value,
+    recipe_provider: el.recipeProvider.value,
+    local_whisper_model: el.localWhisperModel.value,
+    ollama_base_url: el.ollamaBaseUrl.value.trim(),
+    ollama_model: el.ollamaModel.value.trim(),
     gemini_model: el.geminiModel.value.trim(),
     transcript_prompt: el.transcriptPrompt.value.trim(),
     include_caption_context: el.includeCaptionContext.checked,

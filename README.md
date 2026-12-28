@@ -24,6 +24,13 @@ A pure browser-only app runs into CORS and authentication barriers with TikTok a
   - Tips & honest notes on details not explicitly spoken in the video
 - **Optional TikTok Credentials (via Cookies)**: Public TikTok videos usually download with no credentials needed. For private or login-gated videos, **Settings** supports `yt-dlp` session cookies from your browser (`Chrome`, `Safari`, `Firefox`, `Edge`, `Brave`, `Opera`) or a Netscape `cookies.txt` file/paste — never requiring your raw TikTok password.
 - **Manual Transcript Fallback**: Edit or paste any transcript directly and click **Save & Extract Recipe**.
+- **Free Local Mode (No API Key, 0 Cloud Tokens)**: Mix and match providers in **Settings**:
+  - **Transcription**: Gemini API (fast, best accuracy) or **Local Whisper** (`faster-whisper` / `openai-whisper`, free and offline after model download)
+  - **Recipe Extraction**: Gemini API (~1k text tokens), **Local Ollama LLM** (`http://127.0.0.1:11434`, structured JSON output, 0 cloud tokens), or **Basic Local Parser** (instant zero-install draft parser)
+- **PDF Export**: Click **Save PDF** to export either:
+  - **Multipage (US Letter)**: smart pagination keeping individual steps together, running headers, and `Page X of Y` footers for easy printing
+  - **Continuous (single scrolling page)**: one seamless tall page with zero page breaks for phones, tablets, and digital cookbooks
+  - Optional toggles to include/exclude the verbatim transcript, thumbnail, and personal notes
 - **Export & Print**: Copy or download clean `.md` recipe cards, keep personal cooking notes, and print-friendly layout.
 
 ## Quick Start
