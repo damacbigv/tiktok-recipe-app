@@ -294,7 +294,7 @@ function populateSettingsUI(settings) {
   }
 
   el.geminiApiKey.value = "";
-  el.geminiModel.value = settings.gemini_model || "gemini-2.5-flash";
+  el.geminiModel.value = settings.gemini_model || "gemini-3.5-flash-lite";
   el.transcriptPrompt.value = settings.transcript_prompt || DEFAULT_PROMPT;
   el.includeCaptionContext.checked = Boolean(settings.include_caption_context);
   el.autoTranscribe.checked = Boolean(settings.auto_transcribe);

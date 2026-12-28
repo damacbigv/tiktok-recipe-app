@@ -23,7 +23,7 @@ ALLOWED_BROWSERS = ("none", "chrome", "safari", "firefox", "edge", "brave", "ope
 DEFAULT_TRANSCRIPT_PROMPT = (
     "Provide a verbatim transcript of this video with timestamps. Do not summarize or paraphrase."
 )
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 CookieMode = Literal["none", "browser", "cookies_file"]
 

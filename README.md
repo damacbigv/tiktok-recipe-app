@@ -53,7 +53,7 @@ python3 -m venv .venv
 
 ## Configuration & Privacy
 
-- Click **Settings** in the app to enter your **Gemini API key**, choose a model (`gemini-2.5-flash` by default), customize the transcription prompt, or optionally configure TikTok session cookies.
+- Click **Settings** in the app to enter your **Gemini API key**, choose a model (`gemini-3.5-flash-lite` by default), customize the transcription prompt, or optionally configure TikTok session cookies.
 - You can alternatively copy `.env.example` to `.env` and set `GEMINI_API_KEY`.
 - Local secrets and downloaded media live in `data/` (with `0600` file permissions on `data/config.json` and `data/tiktok_cookies.txt`) and are excluded from Git via `.gitignore`.
 - The server binds strictly to `127.0.0.1` and applies strict Content Security Policy headers (no inline scripts, no `innerHTML` sinks).
