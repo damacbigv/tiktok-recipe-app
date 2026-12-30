@@ -942,6 +942,23 @@ dialog::backdrop {
   background: var(--accent-soft);
 }
 
+.check-line {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-block-size: var(--target-size);
+  font-size: 0.92rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.check-line input[type="checkbox"] {
+  inline-size: 19px;
+  block-size: 19px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
 .swatch-row {
   display: flex;
   flex-wrap: wrap;

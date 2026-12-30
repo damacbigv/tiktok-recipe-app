@@ -4,9 +4,16 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import { Share } from "@capacitor/share";
 
 interface NativePdfPrintPlugin {
-  printHtml(options: { html: string; jobName: string }): Promise<void>;
+  printHtml(options: { html: string; jobName: string; layout: "multipage" | "continuous" }): Promise<void>;
 }
 const NativePdfPrint = registerPlugin<NativePdfPrintPlugin>("PdfPrint");
+
+interface PdfExportOptions {
+  layout: "multipage" | "continuous";
+  includeTranscript: boolean;
+  includeThumbnail: boolean;
+  includeNotes: boolean;
+}
 
 function escapeHtml(text: string): string {
   return String(text || "")
@@ -22,7 +29,7 @@ function isShareCancelError(err: unknown): boolean {
   return msg.includes("cancel") || msg.includes("abort") || msg.includes("dismiss");
 }
 
-function buildPrintableRecipeHtml(rec: RecipeRecord): string {
+function buildPrintableRecipeHtml(rec: RecipeRecord, opts: PdfExportOptions): string {
   const title = rec.recipe?.title || rec.title || "TikTok Recipe";
   const meta = [
     rec.uploader ? `@${rec.uploader}` : "",
@@ -47,7 +54,7 @@ function buildPrintableRecipeHtml(rec: RecipeRecord): string {
     : "";
 
   const thumbHtml =
-    rec.thumbnail_url && rec.thumbnail_url.startsWith("data:image/")
+    opts.includeThumbnail && rec.thumbnail_url && rec.thumbnail_url.startsWith("data:image/")
       ? `<img class="thumb" src="${rec.thumbnail_url}" alt="">`
       : "";
 
@@ -84,22 +91,34 @@ function buildPrintableRecipeHtml(rec: RecipeRecord): string {
     ? `<h2>Tips</h2><ul>${rec.recipe.tips.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>`
     : "";
 
-  const transcriptHtml = rec.transcript_raw
-    ? `<div class="page-break"></div><h2>Verbatim Transcript</h2>${
-        rec.transcript_segments.length
-          ? `<div class="tr">${rec.transcript_segments
-              .map(
-                (seg) =>
-                  `<div class="tr-row"><span class="ts">${escapeHtml(seg.timestamp)}</span><span>${seg.speaker ? `<strong>${escapeHtml(seg.speaker)}:</strong> ` : ""}${escapeHtml(seg.text)}</span></div>`
-              )
-              .join("")}</div>`
-          : `<p style="white-space:pre-wrap">${escapeHtml(rec.transcript_raw)}</p>`
-      }`
-    : "";
+  const notesHtml =
+    opts.includeNotes && rec.notes && rec.notes.trim()
+      ? `<h2>Personal Notes</h2><div class="notes">${escapeHtml(rec.notes).replace(/\n/g, "<br>")}</div>`
+      : "";
+
+  const transcriptBreak = opts.layout === "multipage" ? `<div class="page-break"></div>` : "";
+  const transcriptHtml =
+    opts.includeTranscript && rec.transcript_raw
+      ? `${transcriptBreak}<h2>Verbatim Transcript</h2>${
+          rec.transcript_segments.length
+            ? `<div class="tr">${rec.transcript_segments
+                .map(
+                  (seg) =>
+                    `<div class="tr-row"><span class="ts">${escapeHtml(seg.timestamp)}</span><span>${seg.speaker ? `<strong>${escapeHtml(seg.speaker)}:</strong> ` : ""}${escapeHtml(seg.text)}</span></div>`
+                )
+                .join("")}</div>`
+            : `<p style="white-space:pre-wrap">${escapeHtml(rec.transcript_raw)}</p>`
+        }`
+      : "";
+
+  const pageCss =
+    opts.layout === "continuous"
+      ? `@page { margin: 0; } body { padding: 36px 40px 44px; }`
+      : `@page { size: letter; margin: 0.55in 0.55in 0.65in; @bottom-left { content: "TikTok Recipe Studio"; font-size: 8pt; color: #5c534a; } @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8pt; color: #5c534a; } } body { margin: 0; }`;
 
   return `<!doctype html><html><head><meta charset="utf-8"><style>
-    @page { size: letter; margin: 0.55in; }
-    body { font-family: -apple-system, Roboto, sans-serif; color: #1f1a16; line-height: 1.45; font-size: 11pt; margin: 0; }
+    ${pageCss}
+    body { font-family: -apple-system, Roboto, sans-serif; color: #1f1a16; line-height: 1.45; font-size: 11pt; background: #ffffff; }
     .hero { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-top: 5px solid #c2410c; padding-top: 12px; }
     .thumb { width: 92px; height: 122px; object-fit: cover; border-radius: 8px; border: 1px solid #ddd4c6; flex-shrink: 0; }
     h1 { font-family: Georgia, serif; font-size: 22pt; margin: 0 0 4px; line-height: 1.15; }
@@ -117,6 +136,7 @@ function buildPrintableRecipeHtml(rec: RecipeRecord): string {
     .num { background: #c2410c; color: #fff; font-weight: 700; width: 22px; height: 22px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 9.5pt; }
     .shead { font-weight: 700; margin-bottom: 2px; }
     .step p { margin: 0; }
+    .notes { background: #f0fdf4; border: 1px solid #86efac; border-radius: 6px; padding: 8px 10px; font-size: 10pt; break-inside: avoid; }
     .ts { font-family: monospace; color: #c2410c; font-weight: 700; font-size: 9pt; }
     .muted { color: #5c534a; }
     .page-break { page-break-before: always; break-before: page; }
@@ -125,7 +145,7 @@ function buildPrintableRecipeHtml(rec: RecipeRecord): string {
     .tr-row:nth-child(even) { background: #f6f2eb; }
   </style></head><body>
     <div class="hero"><div><h1>${escapeHtml(title)}</h1>${meta ? `<p class="meta">${meta}</p>` : ""}${rec.recipe?.description ? `<p>${escapeHtml(rec.recipe.description)}</p>` : ""}<p class="src">${escapeHtml(rec.source_url)}</p></div>${thumbHtml}</div>
-    ${statsHtml}${ingredientsHtml}${equipHtml}${stepsHtml}${tipsHtml}${transcriptHtml}
+    ${statsHtml}${ingredientsHtml}${equipHtml}${stepsHtml}${tipsHtml}${notesHtml}${transcriptHtml}
   </body></html>`;
 }
 import {
@@ -246,6 +266,7 @@ state.activeId = state.recipes[0]?.id ?? null;
 
 const root = document.getElementById("app")!;
 let settingsDialog: HTMLDialogElement | null = null;
+let pdfDialog: HTMLDialogElement | null = null;
 let urlInputRef: HTMLInputElement | null = null;
 let manualTranscriptRef: HTMLTextAreaElement | null = null;
 
@@ -882,26 +903,7 @@ function buildWorkbench(rec: RecipeRecord): HTMLElement {
   });
 
   const printBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Print / PDF" });
-  printBtn.addEventListener("click", async () => {
-    const jobName = rec.recipe?.title || rec.title || "TikTok Recipe";
-    const backend = state.settings.companion_backend_url.trim().replace(/\/+$/, "");
-    if (backend && rec.provider_mode === "companion_backend") {
-      window.open(`${backend}/api/recipes/${encodeURIComponent(rec.id)}/pdf?layout=multipage`, "_blank");
-      return;
-    }
-    if (Capacitor.isNativePlatform()) {
-      try {
-        await NativePdfPrint.printHtml({
-          html: buildPrintableRecipeHtml(rec),
-          jobName,
-        });
-      } catch (err) {
-        showBanner(err instanceof Error ? err.message : "Could not open print dialog.", true);
-      }
-    } else {
-      window.print();
-    }
-  });
+  printBtn.addEventListener("click", () => openPdfDialog(rec));
 
   const delBtn = el("button", { type: "button", class: "btn btn-danger btn-sm", text: "Delete" });
   delBtn.addEventListener("click", () => {
@@ -1052,11 +1054,37 @@ function buildWorkbench(rec: RecipeRecord): HTMLElement {
     processTikTokUrl(rec.source_url, manualTranscriptRef?.value || "");
   });
 
+  const notesArea = el("textarea", {
+    rows: 3,
+    placeholder: "Substitutions, oven tweaks, serving ideas…",
+    "aria-label": "Personal cooking notes",
+  });
+  notesArea.value = rec.notes || "";
+  const saveNotesBtn = el("button", {
+    type: "button",
+    class: "btn btn-secondary btn-sm",
+    text: "Save Notes",
+  });
+  saveNotesBtn.addEventListener("click", () => {
+    const updated: RecipeRecord = {
+      ...rec,
+      notes: notesArea.value,
+      updated_at: new Date().toISOString(),
+    };
+    state.recipes = upsertRecipe(updated);
+    showBanner("Personal notes saved.");
+  });
+
   right.append(
     el("div", { class: "field no-print" }, [
       el("label", { text: "Manual / Editable Transcript" }),
       trArea,
       extractBtn,
+    ]),
+    el("div", { class: "field no-print" }, [
+      el("label", { text: "Personal Cooking Notes" }),
+      notesArea,
+      saveNotesBtn,
     ])
   );
 
@@ -1328,16 +1356,131 @@ function renderSettingsDialog(): void {
   );
 }
 
+function openPdfDialog(rec: RecipeRecord): void {
+  if (!pdfDialog) return;
+  const closeBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "×", "aria-label": "Close PDF dialog" });
+  closeBtn.addEventListener("click", () => pdfDialog?.close());
+
+  const radioMulti = el("input", {
+    type: "radio",
+    name: "pdf_layout",
+    value: "multipage",
+    checked: true,
+  });
+  const radioCont = el("input", {
+    type: "radio",
+    name: "pdf_layout",
+    value: "continuous",
+  });
+
+  const cbTranscript = el("input", { type: "checkbox", id: "m-pdf-transcript", checked: true });
+  const cbThumb = el("input", { type: "checkbox", id: "m-pdf-thumb", checked: true });
+  const cbNotes = el("input", { type: "checkbox", id: "m-pdf-notes", checked: true });
+
+  const cancelBtn = el("button", { type: "button", class: "btn btn-secondary", text: "Cancel" });
+  cancelBtn.addEventListener("click", () => pdfDialog?.close());
+
+  const submitBtn = el("button", { type: "button", class: "btn btn-primary", text: "Download PDF" });
+  submitBtn.addEventListener("click", async () => {
+    const opts: PdfExportOptions = {
+      layout: radioCont.checked ? "continuous" : "multipage",
+      includeTranscript: cbTranscript.checked,
+      includeThumbnail: cbThumb.checked,
+      includeNotes: cbNotes.checked,
+    };
+    const jobName = rec.recipe?.title || rec.title || "TikTok Recipe";
+    const backend = state.settings.companion_backend_url.trim().replace(/\/+$/, "");
+    pdfDialog?.close();
+
+    if (backend && rec.provider_mode === "companion_backend") {
+      const qs = new URLSearchParams({
+        layout: opts.layout,
+        include_transcript: String(opts.includeTranscript),
+        include_thumbnail: String(opts.includeThumbnail),
+        include_notes: String(opts.includeNotes),
+      });
+      window.open(`${backend}/api/recipes/${encodeURIComponent(rec.id)}/pdf?${qs.toString()}`, "_blank");
+      return;
+    }
+
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await NativePdfPrint.printHtml({
+          html: buildPrintableRecipeHtml(rec, opts),
+          jobName,
+          layout: opts.layout,
+        });
+      } catch (err) {
+        if (!isShareCancelError(err)) {
+          showBanner(err instanceof Error ? err.message : "Could not export PDF.", true);
+        }
+      }
+    } else {
+      window.print();
+    }
+  });
+
+  pdfDialog.replaceChildren(
+    el("div", { class: "dialog-head" }, [el("h2", { text: "Save Recipe as PDF" }), closeBtn]),
+    el("div", { class: "dialog-body" }, [
+      el("fieldset", { class: "fieldset" }, [
+        el("legend", { text: "Page layout" }),
+        el("label", { class: "radio-card" }, [
+          radioMulti,
+          el("span", {}, [
+            el("strong", { text: "Multipage (US Letter)" }),
+            el("p", {
+              class: "muted",
+              text: "Smart pagination that keeps steps together for easy printing, with headers & page numbers.",
+            }),
+          ]),
+        ]),
+        el("label", { class: "radio-card" }, [
+          radioCont,
+          el("span", {}, [
+            el("strong", { text: "Continuous (single scrolling page)" }),
+            el("p", {
+              class: "muted",
+              text: "One tall seamless page with zero page breaks — ideal for phones, tablets, and digital cookbooks.",
+            }),
+          ]),
+        ]),
+      ]),
+      el("div", { class: "field" }, [
+        el("label", { class: "check-line", for: "m-pdf-transcript" }, [
+          cbTranscript,
+          el("span", { text: "Include verbatim timestamped transcript" }),
+        ]),
+        el("label", { class: "check-line", for: "m-pdf-thumb" }, [
+          cbThumb,
+          el("span", { text: "Include video thumbnail" }),
+        ]),
+        el("label", { class: "check-line", for: "m-pdf-notes" }, [
+          cbNotes,
+          el("span", { text: "Include personal cooking notes" }),
+        ]),
+      ]),
+      el("div", { class: "row-wrap", style: "justify-content: flex-end;" }, [cancelBtn, submitBtn]),
+    ])
+  );
+  pdfDialog.showModal();
+}
+
 function render(): void {
   if (!settingsDialog) {
     settingsDialog = document.createElement("dialog");
     settingsDialog.setAttribute("aria-label", "Settings and BYOK");
+  }
+  if (!pdfDialog) {
+    pdfDialog = document.createElement("dialog");
+    pdfDialog.setAttribute("aria-label", "Save Recipe as PDF");
   }
   const shell = el("div", { class: "shell" }, [
     buildTopBar(),
     el("div", { class: "body-layout" }, [buildSidebar(), buildMainPane()]),
     buildMobileNav(),
     settingsDialog,
+    pdfDialog,
   ]);
   root.replaceChildren(shell);
 }
