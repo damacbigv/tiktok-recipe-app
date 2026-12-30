@@ -1,6 +1,6 @@
 {
   "name": "tiktok-recipe-studio-mobile",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "private": true,
   "description": "Cross-platform mobile wrapper (Android + iOS/iPadOS) for TikTok Recipe Studio using Capacitor",
   "type": "module",

@@ -63,6 +63,8 @@ interface AppState {
   statusMessage: string;
   statusProgress: number;
   statusBusy: boolean;
+  statusStartedAt: number | null;
+  statusElapsedSec: number;
   lastError: string;
   searchQuery: string;
 }
@@ -81,9 +83,38 @@ const state: AppState = {
   statusMessage: "",
   statusProgress: 0,
   statusBusy: false,
+  statusStartedAt: null,
+  statusElapsedSec: 0,
   lastError: "",
   searchQuery: "",
 };
+
+let elapsedTimer: number | null = null;
+function startElapsedTimer(): void {
+  stopElapsedTimer();
+  state.statusStartedAt = Date.now();
+  state.statusElapsedSec = 0;
+  elapsedTimer = window.setInterval(() => {
+    if (!state.statusBusy || !state.statusStartedAt) {
+      stopElapsedTimer();
+      return;
+    }
+    state.statusElapsedSec = Math.floor((Date.now() - state.statusStartedAt) / 1000);
+    const badge = document.getElementById("trs-elapsed");
+    if (badge) badge.textContent = formatElapsed(state.statusElapsedSec);
+  }, 1000);
+}
+function stopElapsedTimer(): void {
+  if (elapsedTimer !== null) {
+    clearInterval(elapsedTimer);
+    elapsedTimer = null;
+  }
+}
+function formatElapsed(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
 
 state.activeId = state.recipes[0]?.id ?? null;
 
@@ -111,6 +142,13 @@ async function processTikTokUrl(rawUrl: string, manualTranscript = ""): Promise<
   state.statusBusy = true;
   state.statusProgress = 10;
   state.statusMessage = "Normalizing TikTok link…";
+  // Clear previous recipe card when starting a fresh URL extraction (not manual transcript re-extract)
+  if (!manualTranscript.trim()) {
+    state.activeId = null;
+    state.mobileView = "extract";
+    window.scrollTo({ top: 0 });
+  }
+  startElapsedTimer();
   render();
 
   let normalized: { url: string; videoId: string | null; isShortLink: boolean };
@@ -161,6 +199,10 @@ async function processTikTokUrl(rawUrl: string, manualTranscript = ""): Promise<
               title: remote.recipe?.title || remote.metadata?.title || `TikTok ${remote.id}`,
               uploader: remote.metadata?.uploader || "",
               duration_string: remote.metadata?.duration_string || "",
+              thumbnail_url:
+                remote.metadata?.local_thumbnail_filename
+                  ? `${backendUrl}/api/media/${encodeURIComponent(remote.id)}/${encodeURIComponent(remote.metadata.local_thumbnail_filename)}`
+                  : "",
               transcript_prompt: remote.transcript_prompt || state.settings.transcript_prompt,
               transcript_raw: remote.transcript_raw || "",
               transcript_segments: remote.transcript_segments || [],
@@ -203,6 +245,7 @@ async function processTikTokUrl(rawUrl: string, manualTranscript = ""): Promise<
       let resolvedUrl = normalized.url;
       let resolvedUploader = "";
       let resolvedDuration = "";
+      let resolvedThumb = "";
       let resolvedTitleHint = `TikTok Recipe ${recipeId}`;
 
       if (!transcript) {
@@ -224,6 +267,7 @@ async function processTikTokUrl(rawUrl: string, manualTranscript = ""): Promise<
             title?: string;
             uploader?: string;
             durationSeconds?: number;
+            thumbnailDataUrl?: string;
           };
         };
         transcript = tr.transcript;
@@ -236,6 +280,7 @@ async function processTikTokUrl(rawUrl: string, manualTranscript = ""): Promise<
         if (tr.metadata?.canonicalUrl) resolvedUrl = tr.metadata.canonicalUrl;
         if (tr.metadata?.uploader) resolvedUploader = tr.metadata.uploader;
         if (tr.metadata?.title) resolvedTitleHint = tr.metadata.title;
+        if (tr.metadata?.thumbnailDataUrl) resolvedThumb = tr.metadata.thumbnailDataUrl;
         if (tr.metadata?.durationSeconds) {
           const secs = Math.max(0, Math.round(tr.metadata.durationSeconds));
           resolvedDuration = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
@@ -267,6 +312,7 @@ async function processTikTokUrl(rawUrl: string, manualTranscript = ""): Promise<
         title: extracted.recipe.title || resolvedTitleHint,
         uploader: resolvedUploader,
         duration_string: resolvedDuration,
+        thumbnail_url: resolvedThumb || state.recipes.find((r) => r.id === resolvedId)?.thumbnail_url || "",
         transcript_prompt: state.settings.transcript_prompt || DEFAULT_TRANSCRIPT_PROMPT,
         transcript_raw: transcript,
         transcript_segments: segments,
@@ -322,6 +368,7 @@ async function processTikTokUrl(rawUrl: string, manualTranscript = ""): Promise<
       state.mobileView = "recipe";
     }
   } finally {
+    stopElapsedTimer();
     state.statusBusy = false;
     render();
   }
@@ -364,9 +411,15 @@ function handleIncomingSharedUrl(raw: string): void {
     const norm = normalizeTikTokUrl(found);
     state.pendingShareUrl = norm.url;
     state.clipboardHintUrl = null;
-    if (urlInputRef) urlInputRef.value = norm.url;
+    // Clear the previously displayed recipe & errors so the screen is ready for the new video
+    state.activeId = null;
+    state.lastError = "";
+    state.statusMessage = "";
+    state.statusProgress = 0;
     state.mobileView = "extract";
     render();
+    if (urlInputRef) urlInputRef.value = norm.url;
+    window.scrollTo({ top: 0, behavior: "smooth" });
   } catch (err) {
     state.lastError = err instanceof Error ? err.message : String(err);
     render();
@@ -469,6 +522,25 @@ function renderLibraryItems(container: HTMLElement): void {
   }
 
   for (const rec of items) {
+    const thumb = rec.thumbnail_url
+      ? el("img", {
+          class: "library-thumb",
+          src: rec.thumbnail_url,
+          alt: "",
+          loading: "lazy",
+        })
+      : el("span", {
+          class: "library-thumb-placeholder",
+          "aria-hidden": "true",
+          text: (rec.recipe?.title || rec.title || "R").trim().charAt(0).toUpperCase(),
+        });
+
+    const metaParts = [
+      rec.uploader ? `@${rec.uploader}` : "",
+      rec.duration_string || "",
+      rec.status,
+    ].filter(Boolean);
+
     const btn = el(
       "button",
       {
@@ -477,15 +549,17 @@ function renderLibraryItems(container: HTMLElement): void {
         class: `library-item${rec.id === state.activeId ? " active" : ""}`,
       },
       [
-        el("strong", { text: rec.recipe?.title || rec.title || `Recipe ${rec.id}` }),
-        el("span", {
-          text: [rec.status, rec.model_used || rec.provider_mode].filter(Boolean).join(" · "),
-        }),
+        thumb,
+        el("div", { class: "library-item-info" }, [
+          el("strong", { text: rec.recipe?.title || rec.title || `Recipe ${rec.id}` }),
+          el("span", { text: metaParts.join(" · ") }),
+        ]),
       ]
     );
     btn.addEventListener("click", () => {
       state.activeId = rec.id;
       state.mobileView = "recipe";
+      window.scrollTo({ top: 0 });
       render();
     });
     container.append(btn);
@@ -576,10 +650,28 @@ function buildMainPane(): HTMLElement {
   ]);
 
   if (state.statusBusy || state.statusMessage) {
+    const pct = Math.max(8, Math.min(100, state.statusProgress || 12));
+    const fill = el("div", {
+      class: `progress-fill${state.statusBusy ? " is-busy" : ""}`,
+    });
+    fill.style.inlineSize = `${pct}%`;
+
     urlCard.append(
       el("div", { class: "progress-wrap", role: "status", "aria-live": "polite" }, [
-        el("progress", { max: 100, value: state.statusProgress }),
-        el("p", { class: "muted", text: state.statusMessage }),
+        el("div", { class: "progress-status-line" }, [
+          state.statusBusy ? el("span", { class: "spinner", "aria-hidden": "true" }) : null,
+          el("p", { text: state.statusMessage || "Working…" }),
+          state.statusBusy
+            ? el("span", {
+                id: "trs-elapsed",
+                class: "elapsed-badge",
+                text: formatElapsed(state.statusElapsedSec),
+              })
+            : null,
+        ]),
+        el("div", { class: "progress-track", role: "progressbar", "aria-valuenow": String(pct), "aria-valuemin": "0", "aria-valuemax": "100" }, [
+          fill,
+        ]),
       ])
     );
   }
@@ -593,6 +685,26 @@ function buildMainPane(): HTMLElement {
   const active = state.recipes.find((r) => r.id === state.activeId) ?? null;
   if (active && (state.mobileView !== "library" || window.innerWidth >= 820)) {
     main.append(buildWorkbench(active));
+  } else if (state.statusBusy) {
+    main.append(
+      el("section", { class: "card" }, [
+        el("h2", { class: "recipe-title", text: "Working on your new recipe…" }),
+        el("p", {
+          class: "muted",
+          text: "Streaming the TikTok video, generating a verbatim timestamped transcript, and building your recipe card.",
+        }),
+      ])
+    );
+  } else if (state.pendingShareUrl) {
+    main.append(
+      el("section", { class: "card" }, [
+        el("h2", { class: "recipe-title", text: "New TikTok link ready" }),
+        el("p", {
+          class: "muted",
+          text: "Tap Process Now above to transcribe and extract this recipe, or edit the URL first.",
+        }),
+      ])
+    );
   } else if (!active) {
     main.append(
       el("section", { class: "card" }, [
@@ -647,27 +759,39 @@ function buildWorkbench(rec: RecipeRecord): HTMLElement {
     render();
   });
 
-  left.append(
-    el("div", { class: "row-wrap no-print" }, [
-      el("span", { class: "pill", text: rec.status }),
-      rec.token_usage
-        ? el("span", {
-            class: "pill",
-            text: rec.token_usage.is_local_free
-              ? "0 cloud tokens"
-              : `${(rec.token_usage.total_tokens / 1000).toFixed(1)}k tokens`,
-          })
-        : null,
-      shareMdBtn,
-      printBtn,
-      delBtn,
-    ]),
-    el("h2", { class: "recipe-title", text: rec.recipe?.title || rec.title })
-  );
+  const statusRow = el("div", { class: "recipe-status-row" }, [
+    el("span", { class: `pill${rec.status === "complete" ? " pill-ok" : ""}`, text: rec.status }),
+    rec.token_usage
+      ? el("span", {
+          class: "pill",
+          text: rec.token_usage.is_local_free
+            ? "0 cloud tokens"
+            : `${(rec.token_usage.total_tokens / 1000).toFixed(1)}k tokens`,
+        })
+      : null,
+    rec.uploader ? el("span", { class: "muted", text: `@${rec.uploader}` }) : null,
+    rec.duration_string ? el("span", { class: "muted", text: rec.duration_string }) : null,
+  ]);
 
-  if (rec.recipe?.description) {
-    left.append(el("p", { class: "muted", text: rec.recipe.description }));
-  }
+  const titleBlock = el("div", {}, [
+    el("h2", { class: "recipe-title", text: rec.recipe?.title || rec.title }),
+    rec.recipe?.description ? el("p", { class: "muted", text: rec.recipe.description }) : null,
+  ]);
+
+  const heroRow = rec.thumbnail_url
+    ? el("div", { class: "recipe-hero-row" }, [
+        titleBlock,
+        el("img", { class: "recipe-hero-thumb", src: rec.thumbnail_url, alt: "" }),
+      ])
+    : titleBlock;
+
+  const actionBar = el("div", { class: "recipe-action-grid no-print" }, [
+    shareMdBtn,
+    printBtn,
+    delBtn,
+  ]);
+
+  left.append(statusRow, heroRow, actionBar);
 
   const stats = [
     rec.recipe?.servings ? `Servings: ${rec.recipe.servings}` : "",

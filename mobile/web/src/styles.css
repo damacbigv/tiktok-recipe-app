@@ -511,18 +511,49 @@ textarea {
 }
 
 .library-item {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 0.7rem;
+  align-items: center;
   text-align: start;
   inline-size: 100%;
-  padding: 0.7rem 0.8rem;
+  padding: 0.55rem 0.65rem;
   border-radius: var(--radius-sm);
   border: var(--border-weight) solid var(--border);
   background: var(--bg);
   color: var(--text);
   cursor: pointer;
   font: inherit;
+}
+
+.library-thumb {
+  inline-size: 52px;
+  block-size: 68px;
+  border-radius: 7px;
+  object-fit: cover;
+  display: block;
+  background: var(--surface-muted);
+  border: var(--border-weight) solid var(--border);
+}
+
+.library-thumb-placeholder {
+  inline-size: 52px;
+  block-size: 68px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 800;
+  font-size: 1.05rem;
+  border: var(--border-weight) solid var(--border);
+}
+
+.library-item-info {
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
 }
 
 .library-item.active {
@@ -533,11 +564,151 @@ textarea {
 .library-item strong {
   font-size: 0.94rem;
   line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .library-item span {
   font-size: 0.78rem;
   color: var(--text-muted);
+}
+
+/* Recipe header meta & clean 3-button action bar */
+.recipe-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-block-end: 0.75rem;
+}
+
+.recipe-action-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+  margin-block: 0.85rem 1.05rem;
+}
+
+.recipe-action-grid .btn {
+  padding-inline: 0.45rem;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.recipe-hero-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.85rem;
+  align-items: start;
+}
+
+.recipe-hero-thumb {
+  inline-size: 72px;
+  block-size: 96px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  border: var(--border-weight) solid var(--border);
+  display: block;
+}
+
+/* Thinking spinner & shimmer progress indicator */
+.progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-block-start: 0.85rem;
+  padding: 0.8rem 0.9rem;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  border: var(--border-weight) solid var(--border);
+}
+
+.progress-status-line {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.progress-status-line p {
+  margin: 0;
+  flex: 1 1 auto;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.elapsed-badge {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.spinner {
+  inline-size: 18px;
+  block-size: 18px;
+  border-radius: 50%;
+  border: 2.5px solid var(--border);
+  border-top-color: var(--accent);
+  animation: trs-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+.progress-track {
+  inline-size: 100%;
+  block-size: 8px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  overflow: hidden;
+  position: relative;
+}
+
+.progress-fill {
+  block-size: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: inline-size 0.35s ease;
+  position: relative;
+  overflow: hidden;
+}
+
+.progress-fill.is-busy::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.45) 50%,
+    transparent 100%
+  );
+  animation: trs-shimmer 1.3s ease-in-out infinite;
+}
+
+@keyframes trs-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes trs-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .progress-fill.is-busy::after {
+    animation: none;
+  }
+  .progress-fill {
+    transition: none;
+  }
 }
 
 /* Recipe Workbench (Container Query responsive split!) */
@@ -796,11 +967,6 @@ dialog::backdrop {
 .swatch[aria-pressed="true"] {
   border-color: var(--accent);
   background: var(--accent-soft);
-}
-
-.progress-wrap progress {
-  inline-size: 100%;
-  block-size: 8px;
 }
 
 /* Print */

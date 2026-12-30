@@ -1,5 +1,8 @@
 package com.damacbigv.tiktokrecipestudio;
 
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.util.Base64;
 import android.util.Log;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -396,6 +399,37 @@ public class TikTokExtractorPlugin extends Plugin {
         });
     }
 
+    private String fetchThumbnailDataUrl(String coverUrl, CookieManager cookieManager) {
+        if (coverUrl == null || coverUrl.trim().isEmpty()) return "";
+        CookieHandler prev = CookieHandler.getDefault();
+        CookieHandler.setDefault(cookieManager);
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(coverUrl).openConnection();
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            conn.setRequestProperty("Referer", "https://www.tiktok.com/");
+            if (conn.getResponseCode() >= 400) return "";
+            Bitmap decoded = BitmapFactory.decodeStream(conn.getInputStream());
+            if (decoded == null) return "";
+            int targetH = 180;
+            int targetW = Math.max(1, Math.round(decoded.getWidth() * (targetH / (float) decoded.getHeight())));
+            Bitmap scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            scaled.compress(Bitmap.CompressFormat.JPEG, 76, out);
+            if (scaled != decoded) scaled.recycle();
+            decoded.recycle();
+            return "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception ignored) {
+            return "";
+        } finally {
+            if (conn != null) conn.disconnect();
+            CookieHandler.setDefault(prev);
+        }
+    }
+
     @PluginMethod
     public void transcribeTikTokWithGemini(PluginCall call) {
         String url = call.getString("url", "");
@@ -423,6 +457,7 @@ public class TikTokExtractorPlugin extends Plugin {
                     throw new Exception("Could not extract playable video stream from TikTok page.");
                 }
                 tempVideo = downloadToTempCache(info.playAddr, info.videoId, cm);
+                String thumbDataUrl = fetchThumbnailDataUrl(info.coverUrl, cm);
                 JSONObject fileObj = uploadToGeminiFiles(tempVideo, apiKey.trim());
                 remoteFileName = fileObj.optString("name", null);
                 String fileUri = fileObj.getString("uri");
@@ -433,6 +468,7 @@ public class TikTokExtractorPlugin extends Plugin {
                 tr.put("title", info.title);
                 tr.put("uploader", info.uploader);
                 tr.put("durationSeconds", info.durationSeconds);
+                tr.put("thumbnailDataUrl", thumbDataUrl);
                 tr.put("keptLocalTemp", "keep_local".equals(storagePolicy));
                 call.resolve(tr);
             } catch (Exception e) {

@@ -34,6 +34,7 @@ interface NativeTikTokExtractorPlugin {
     title?: string;
     uploader?: string;
     durationSeconds?: number;
+    thumbnailDataUrl?: string;
   }>;
 }
 
@@ -232,6 +233,7 @@ export class GeminiBYOKProvider implements LLMProvider {
           title: nativeRes.title,
           uploader: nativeRes.uploader,
           durationSeconds: nativeRes.durationSeconds,
+          thumbnailDataUrl: nativeRes.thumbnailDataUrl,
         },
       } as TranscriptionResult & { metadata?: Record<string, unknown> };
     }
