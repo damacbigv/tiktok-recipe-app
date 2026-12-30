@@ -580,18 +580,23 @@ function openSettingsModal(): void {
 }
 
 function buildTopBar(): HTMLElement {
-  const providerPill =
-    state.settings.provider_mode === "gemini_byok" && state.hasKey
-      ? el("button", {
-          type: "button",
-          class: "pill pill-ok",
-          text: `BYOK · ${state.settings.gemini_model}`,
-        })
-      : el("button", {
-          type: "button",
-          class: "pill",
-          text: "Open / Default (No Key)",
-        });
+  const hasFullAutoTranscribe =
+    (state.settings.provider_mode === "gemini_byok" && state.hasKey) ||
+    Boolean(state.settings.companion_backend_url.trim());
+
+  const providerPill = hasFullAutoTranscribe
+    ? el("button", {
+        type: "button",
+        class: "pill pill-ok",
+        text: state.settings.companion_backend_url.trim()
+          ? "Companion Backend"
+          : `BYOK · ${state.settings.gemini_model}`,
+      })
+    : el("button", {
+        type: "button",
+        class: "pill",
+        text: "Free Mode · LLM7.io",
+      });
   providerPill.addEventListener("click", openSettingsModal);
 
   const settingsBtn = el("button", {
@@ -716,25 +721,49 @@ function renderLibraryItems(container: HTMLElement): void {
 function buildMainPane(): HTMLElement {
   const main = el("main", { class: "main-pane" });
 
-  // Pending Share Sheet Guard Banner (auto-queued with Cancel / Edit)
+  const hasFullAutoTranscribe =
+    (state.settings.provider_mode === "gemini_byok" && state.hasKey) ||
+    Boolean(state.settings.companion_backend_url.trim());
+
+  // Pending Share Sheet Guard Banner (capability-aware!)
   if (state.pendingShareUrl) {
     const cancelBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Cancel" });
     cancelBtn.addEventListener("click", () => {
       state.pendingShareUrl = null;
       render();
     });
-    const runBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Process Now" });
-    runBtn.addEventListener("click", () => processTikTokUrl(state.pendingShareUrl!));
 
-    main.append(
-      el("div", { class: "banner banner-share no-print", role: "status" }, [
-        el("div", {}, [
-          el("strong", { text: "Shared from TikTok: " }),
-          el("span", { text: state.pendingShareUrl }),
-        ]),
-        el("div", { class: "row-wrap" }, [runBtn, cancelBtn]),
-      ])
-    );
+    if (hasFullAutoTranscribe) {
+      const runBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Transcribe & Extract" });
+      runBtn.addEventListener("click", () => processTikTokUrl(state.pendingShareUrl!));
+
+      main.append(
+        el("div", { class: "banner banner-share no-print", role: "status" }, [
+          el("div", {}, [
+            el("strong", { text: "Shared from TikTok: " }),
+            el("span", { text: state.pendingShareUrl }),
+          ]),
+          el("div", { class: "row-wrap" }, [runBtn, cancelBtn]),
+        ])
+      );
+    } else {
+      const addKeyBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Add Gemini Key" });
+      addKeyBtn.addEventListener("click", openSettingsModal);
+
+      main.append(
+        el("div", { class: "banner banner-share no-print", role: "status" }, [
+          el("div", {}, [
+            el("strong", { text: "Shared from TikTok: " }),
+            el("span", { text: state.pendingShareUrl }),
+            el("p", {
+              class: "muted",
+              text: "Paste a transcript below to extract this recipe for free with LLM7.io — or add a Gemini API key in Settings to unlock automatic video transcription.",
+            }),
+          ]),
+          el("div", { class: "row-wrap" }, [addKeyBtn, cancelBtn]),
+        ])
+      );
+    }
   }
 
   // Clipboard Auto-Detect Prompt
@@ -776,13 +805,21 @@ function buildMainPane(): HTMLElement {
     type: "submit",
     class: "btn btn-primary",
     disabled: state.statusBusy,
-    text: state.statusBusy ? "Processing…" : "Extract Recipe",
+    text: state.statusBusy
+      ? "Processing…"
+      : hasFullAutoTranscribe
+        ? "Transcribe & Extract"
+        : "Save Link",
   });
 
   const form = el("form", { class: "url-form" }, [urlInput, pasteBtn, submitBtn]);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    processTikTokUrl(urlInput.value);
+    if (hasFullAutoTranscribe) {
+      processTikTokUrl(urlInput.value);
+    } else {
+      handleIncomingSharedUrl(urlInput.value);
+    }
   });
 
   const urlCard = el("section", { class: "card no-print" }, [
@@ -790,11 +827,52 @@ function buildMainPane(): HTMLElement {
       el("strong", { text: "Add TikTok Recipe" }),
       el("span", {
         class: "muted",
-        text: "Share directly from TikTok or paste a link below.",
+        text: hasFullAutoTranscribe
+          ? "Share directly from TikTok or paste a link to transcribe & extract automatically."
+          : "Paste a transcript below for free LLM7.io extraction, or add a Gemini key for auto-transcription.",
       }),
     ]),
     form,
   ]);
+
+  // Capability-driven free mode workflow: show transcript-paste input right on the main screen (never a dead-end error!)
+  if (!hasFullAutoTranscribe) {
+    const quickTrArea = el("textarea", {
+      rows: 4,
+      placeholder: "Paste a recipe transcript here (optional timestamps like [00:12] …)",
+      "aria-label": "Paste recipe transcript for free extraction",
+    });
+    const freeExtractBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary btn-sm",
+      disabled: state.statusBusy,
+      text: "Extract Recipe (Free LLM7.io)",
+    });
+    freeExtractBtn.addEventListener("click", () => {
+      const targetUrl = urlInput.value.trim() || state.pendingShareUrl || "https://www.tiktok.com/";
+      processTikTokUrl(targetUrl, quickTrArea.value);
+    });
+    const unlockBtn = el("button", {
+      type: "button",
+      class: "btn btn-secondary btn-sm",
+      text: "Unlock Auto-Transcription (Settings)",
+    });
+    unlockBtn.addEventListener("click", openSettingsModal);
+
+    urlCard.append(
+      el("div", { class: "banner banner-info" }, [
+        el("span", {
+          text: "Free Mode extracts ingredients & steps from a transcript using LLM7.io (gemma4:31b / gpt-oss:20b — no API key needed). Add a Gemini API key in Settings to unlock automatic TikTok video transcription.",
+        }),
+        unlockBtn,
+      ]),
+      el("div", { class: "field" }, [
+        el("label", { text: "Transcript (paste to extract free)" }),
+        quickTrArea,
+        freeExtractBtn,
+      ])
+    );
+  }
 
   if (state.statusBusy || state.statusMessage) {
     const pct = Math.max(8, Math.min(100, state.statusProgress || 12));
@@ -1232,7 +1310,7 @@ function renderSettingsDialog(): void {
 
   const openEndpointInput = el("input", {
     type: "url",
-    placeholder: "http://192.168.1.x:11434 (optional Ollama / Open endpoint)",
+    placeholder: "https://api.llm7.io/v1 (default free, no key) or local Ollama URL",
     value: s.open_endpoint_url,
   });
   const backendInput = el("input", {
@@ -1295,8 +1373,11 @@ function renderSettingsDialog(): void {
       el("label", { class: "radio-card" }, [
         modeOpen,
         el("span", {}, [
-          el("strong", { text: "Open / Default LLM (No API Key Required)" }),
-          el("p", { class: "muted", text: "Uses your optional free/open endpoint or built-in local draft parser." }),
+          el("strong", { text: "Free Mode — LLM7.io (No API Key Required)" }),
+          el("p", {
+            class: "muted",
+            text: "Extracts recipes from transcripts via free gemma4:31b / gpt-oss:20b / mistral-Nemo. Errors clearly when free token allowance is reached.",
+          }),
         ]),
       ]),
       el("label", { class: "radio-card" }, [

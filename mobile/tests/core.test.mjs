@@ -67,3 +67,12 @@ test("iOS Share Extension scaffold defines App Group and URL scheme handoff", ()
   assert.match(shareSwift, /tiktokrecipe:\/\/share/);
   assert.match(ent, /group\.com\.damacbigv\.tiktokrecipestudio/);
 });
+
+test("OpenDefaultProvider uses keyless LLM7.io models and explicit 429 quota error", () => {
+  const src = fs.readFileSync("web/src/llm/OpenDefaultProvider.ts", "utf8");
+  assert.match(src, /https:\/\/api\.llm7\.io\/v1/);
+  assert.match(src, /gemma4:31b/);
+  assert.match(src, /gpt-oss:20b/);
+  assert.match(src, /res\.status === 429/);
+  assert.match(src, /token limit reached/i);
+});

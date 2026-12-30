@@ -1,13 +1,18 @@
 import { parseTranscriptSegments } from "../tiktokUrl";
 import type {
   ExtractedRecipe,
-  Ingredient,
-  ProviderTestResult,
-  RecipeStep,
-  TranscriptionResult,
   ExtractionResult,
+  ProviderTestResult,
+  TranscriptionResult,
 } from "../types";
 import type { ExtractOptions, LLMProvider, TranscribeOptions } from "./LLMProvider";
+
+export const DEFAULT_FREE_LLM7_URL = "https://api.llm7.io/v1";
+export const FREE_LLM7_MODELS = [
+  "gemma4:31b",
+  "gpt-oss:20b",
+  "mistral-Nemo-Instruct-2407",
+] as const;
 
 const DURATION_RE = /\b(\d+(?:\s*(?:to|-|–)\s*\d+)?\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?))\b/i;
 const QTY_PHRASE_RE =
@@ -20,10 +25,17 @@ function stripJsonFence(raw: string): string {
   return (m ? m[1] : raw).trim();
 }
 
+function formatRetryWait(secondsRaw: string | null): string {
+  const sec = Number.parseInt(String(secondsRaw || ""), 10);
+  if (Number.isNaN(sec) || sec <= 0) return "a little while";
+  if (sec >= 120) return `${Math.ceil(sec / 60)} minutes`;
+  return `${sec} seconds`;
+}
+
 export function extractRecipeHeuristic(transcript: string, titleHint = ""): ExtractedRecipe {
   const segments = parseTranscriptSegments(transcript);
-  const steps: RecipeStep[] = [];
-  const ingredients: Ingredient[] = [];
+  const steps: ExtractedRecipe["steps"] = [];
+  const ingredients: ExtractedRecipe["ingredients"] = [];
   const seen = new Set<string>();
 
   const scan = (text: string) => {
@@ -79,9 +91,9 @@ export function extractRecipeHeuristic(transcript: string, titleHint = ""): Extr
   }
 
   return {
-    title: titleHint && titleHint.length <= 70 ? titleHint : "Draft Recipe (Open/Local)",
+    title: titleHint && titleHint.length <= 70 ? titleHint : "Draft Recipe (Local Parser)",
     description:
-      "Draft extracted without an API key using the built-in local parser. Connect a free Ollama/Open endpoint or enable Gemini BYOK in Advanced Settings for higher quality.",
+      "Draft extracted on-device. Add a Gemini API key in Settings for automatic video transcription and higher quality formatting.",
     servings: "",
     prep_time: "",
     cook_time: "",
@@ -92,151 +104,240 @@ export function extractRecipeHeuristic(transcript: string, titleHint = ""): Extr
     tips: [],
     tags: ["open-default", "draft"],
     missing_or_assumed_details: [
-      "Generated locally with zero cloud tokens. Review quantities and timings against the TikTok video.",
+      "Generated with the on-device draft parser. Review quantities and timings against the video.",
     ],
   };
 }
 
 /**
- * Default no-key provider:
- * 1) Uses a user-configured open/free endpoint (Ollama / OpenAI-compatible) if set.
- * 2) Otherwise runs cleanly on-device with zero API keys required (draft extraction).
+ * Default zero-API-key provider:
+ * 1) Uses free anonymous LLM7.io (gemma4:31b / gpt-oss:20b / mistral-Nemo-Instruct-2407)
+ *    for transcript -> recipe extraction, and explicitly errors out when free tokens are exhausted.
+ * 2) Supports a user-configured Ollama / OpenAI-compatible URL if specified in Settings.
+ *
+ * NOTE: Free LLM7.io models do not support audio/video transcription without a paid key,
+ * so the UI clearly surfaces transcript-paste mode until a Gemini API key is configured.
  */
 export class OpenDefaultProvider implements LLMProvider {
   readonly id = "open_default" as const;
-  readonly label = "Open / Default (No Key Required)";
+  readonly label = "Free Open Mode (LLM7.io — No Key)";
   readonly requiresApiKey = false;
 
   constructor(
     private readonly endpointUrl: string = "",
-    private readonly model: string = "llama3.2"
+    private readonly model: string = ""
   ) {}
 
-  async testConnection(): Promise<ProviderTestResult> {
-    const cleanUrl = this.endpointUrl.trim().replace(/\/+$/, "");
-    if (!cleanUrl) {
-      return {
-        ok: true,
-        provider: this.label,
-        model: "local-draft-parser",
-        message: "Built-in zero-key parser is ready (no external endpoint configured).",
-      };
-    }
+  private getEffectiveBaseUrl(): string {
+    const clean = this.endpointUrl.trim().replace(/\/+$/, "");
+    return clean || DEFAULT_FREE_LLM7_URL;
+  }
 
+  private isOllamaEndpoint(url: string): boolean {
+    return url.includes(":11434") || (!url.includes("/v1") && !url.includes("llm7.io"));
+  }
+
+  async testConnection(): Promise<ProviderTestResult> {
+    const baseUrl = this.getEffectiveBaseUrl();
     try {
-      const target = cleanUrl.endsWith("/api/tags") ? cleanUrl : `${cleanUrl}/api/tags`;
+      const target = this.isOllamaEndpoint(baseUrl)
+        ? `${baseUrl}/api/tags`
+        : `${baseUrl}/models`;
       const res = await fetch(target, { method: "GET" });
       if (res.ok) {
         return {
           ok: true,
-          provider: "Open Endpoint (Ollama)",
-          model: this.model || "llama3.2",
-          message: `Connected to ${cleanUrl}.`,
+          provider: this.label,
+          model: this.model || FREE_LLM7_MODELS[0],
+          message: `Connected to ${baseUrl} (no API key required).`,
+        };
+      }
+      if (res.status === 429) {
+        const wait = formatRetryWait(res.headers.get("retry-after"));
+        return {
+          ok: false,
+          provider: this.label,
+          model: this.model || FREE_LLM7_MODELS[0],
+          message: `Free token allowance reached. Please retry in ${wait}, or add a Gemini API key in Settings.`,
         };
       }
       return {
         ok: false,
-        provider: "Open Endpoint",
-        model: this.model,
+        provider: this.label,
+        model: this.model || FREE_LLM7_MODELS[0],
         message: `Endpoint returned HTTP ${res.status}.`,
       };
     } catch (err) {
       return {
         ok: false,
-        provider: "Open Endpoint",
-        model: this.model,
-        message: `Could not reach ${cleanUrl}: ${err instanceof Error ? err.message : String(err)}`,
+        provider: this.label,
+        model: this.model || FREE_LLM7_MODELS[0],
+        message: `Could not reach ${baseUrl}: ${err instanceof Error ? err.message : String(err)}`,
       };
     }
   }
 
   async transcribe(_sourceUrl: string, options: TranscribeOptions): Promise<TranscriptionResult> {
-    options.onProgress?.(40, "Checking transcript/caption source (no API key required)…");
     const caption = (options.captionHint || "").trim();
-    if (!caption) {
-      throw new Error(
-        "No transcript or video captions available in standalone Open/Default mode. Paste the transcript manually below, connect a Companion Backend URL, or enable Gemini BYOK in Advanced Settings."
-      );
+    if (caption) {
+      return {
+        transcript: caption,
+        segments: parseTranscriptSegments(caption),
+        modelUsed: "open-captions-fallback",
+        inputTokens: 0,
+        outputTokens: 0,
+        isLocalFree: true,
+      };
     }
-    return {
-      transcript: caption,
-      segments: parseTranscriptSegments(caption),
-      modelUsed: "open-captions-fallback",
-      inputTokens: 0,
-      outputTokens: 0,
-      isLocalFree: true,
-    };
+    throw new Error(
+      "Automatic video transcription requires a Gemini API key in Settings. In Free Open Mode, paste a transcript below to extract the recipe with LLM7.io."
+    );
   }
 
   async extractRecipe(transcript: string, options?: ExtractOptions): Promise<ExtractionResult> {
     const cleaned = transcript.trim();
     if (!cleaned) {
-      throw new Error("Transcript is empty. Paste a transcript or transcribe first.");
+      throw new Error("Please paste a transcript first.");
     }
 
-    const cleanUrl = this.endpointUrl.trim().replace(/\/+$/, "");
-    if (cleanUrl) {
-      options?.onProgress?.(70, `Sending transcript to open endpoint (${this.model || "llama3.2"})…`);
+    const baseUrl = this.getEffectiveBaseUrl();
+    const systemPrompt =
+      "You are a culinary editor. Read the verbatim transcript and return ONLY valid JSON with keys: " +
+      "title (string), description (string), servings (string), prep_time (string), cook_time (string), total_time (string), " +
+      "ingredients (array of {item, quantity, unit, notes, group}), equipment (string[]), " +
+      "steps (array of {step_number, title, instruction, duration, timestamp}), tips (string[]), tags (string[]), missing_or_assumed_details (string[]). " +
+      "Ground everything strictly in the transcript; do not invent unstated measurements.";
+
+    // Path A: User-configured Ollama endpoint
+    if (this.isOllamaEndpoint(baseUrl) && this.endpointUrl.trim()) {
+      const targetModel = this.model.trim() || "llama3.2";
+      options?.onProgress?.(65, `Extracting recipe via local Ollama (${targetModel})…`);
+      const res = await fetch(`${baseUrl}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: targetModel,
+          stream: false,
+          format: "json",
+          options: { temperature: 0.2 },
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: cleaned },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`Ollama endpoint returned HTTP ${res.status}.`);
+      }
+      const data = await res.json();
+      const parsed = JSON.parse(stripJsonFence(String(data?.message?.content || ""))) as Partial<ExtractedRecipe>;
+      return {
+        recipe: {
+          title: parsed.title || options?.titleHint || "Untitled Recipe",
+          description: parsed.description || "",
+          servings: parsed.servings || "",
+          prep_time: parsed.prep_time || "",
+          cook_time: parsed.cook_time || "",
+          total_time: parsed.total_time || "",
+          ingredients: Array.isArray(parsed.ingredients) ? parsed.ingredients : [],
+          equipment: Array.isArray(parsed.equipment) ? parsed.equipment : [],
+          steps: Array.isArray(parsed.steps) ? parsed.steps : [],
+          tips: Array.isArray(parsed.tips) ? parsed.tips : [],
+          tags: Array.isArray(parsed.tags) ? parsed.tags : ["ollama"],
+          missing_or_assumed_details: Array.isArray(parsed.missing_or_assumed_details)
+            ? parsed.missing_or_assumed_details
+            : [],
+        },
+        modelUsed: `ollama:${targetModel}`,
+        inputTokens: 0,
+        outputTokens: 0,
+        isLocalFree: true,
+      };
+    }
+
+    // Path B: Free anonymous LLM7.io (no API key — tries gemma4:31b, gpt-oss:20b, mistral-Nemo-Instruct-2407)
+    const isCustomEndpoint = Boolean(this.endpointUrl.trim());
+    const candidates = isCustomEndpoint && this.model.trim()
+      ? [this.model.trim(), ...FREE_LLM7_MODELS.filter((m) => m !== this.model.trim())]
+      : [...FREE_LLM7_MODELS];
+
+    let sawQuotaLimit = false;
+    let shortestWait = "a little while";
+    let lastError = "";
+
+    for (const model of candidates) {
+      options?.onProgress?.(65, `Extracting recipe with free ${model} (LLM7.io)…`);
+      const res = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer unused",
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.2,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: cleaned },
+          ],
+        }),
+      });
+
+      if (res.status === 429) {
+        sawQuotaLimit = true;
+        shortestWait = formatRetryWait(res.headers.get("retry-after"));
+        continue;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        lastError = String(data?.error?.message || `HTTP ${res.status}`);
+        continue;
+      }
+
+      const content = String(data?.choices?.[0]?.message?.content || "").trim();
+      if (!content) continue;
       try {
-        const res = await fetch(`${cleanUrl}/api/chat`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model: this.model || "llama3.2",
-            stream: false,
-            format: "json",
-            options: { temperature: 0.2 },
-            messages: [
-              {
-                role: "system",
-                content:
-                  "You are a culinary editor. Read the transcript and return strict JSON with keys: title, description, servings, prep_time, cook_time, total_time, ingredients ([{item,quantity,unit,notes,group}]), equipment ([]), steps ([{step_number,title,instruction,duration,timestamp}]), tips ([]), tags ([]), missing_or_assumed_details ([]).",
-              },
-              { role: "user", content: cleaned },
-            ],
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const raw = stripJsonFence(String(data?.message?.content || ""));
-          const parsed = JSON.parse(raw) as Partial<ExtractedRecipe>;
-          if (parsed && parsed.title && Array.isArray(parsed.steps)) {
-            return {
-              recipe: {
-                title: parsed.title,
-                description: parsed.description || "",
-                servings: parsed.servings || "",
-                prep_time: parsed.prep_time || "",
-                cook_time: parsed.cook_time || "",
-                total_time: parsed.total_time || "",
-                ingredients: Array.isArray(parsed.ingredients) ? parsed.ingredients : [],
-                equipment: Array.isArray(parsed.equipment) ? parsed.equipment : [],
-                steps: parsed.steps,
-                tips: Array.isArray(parsed.tips) ? parsed.tips : [],
-                tags: Array.isArray(parsed.tags) ? parsed.tags : ["open-llm"],
-                missing_or_assumed_details: Array.isArray(parsed.missing_or_assumed_details)
-                  ? parsed.missing_or_assumed_details
-                  : [],
-              },
-              modelUsed: `open:${this.model || "llama3.2"}`,
-              inputTokens: 0,
-              outputTokens: 0,
-              isLocalFree: true,
-            };
-          }
+        const parsed = JSON.parse(stripJsonFence(content)) as Partial<ExtractedRecipe>;
+        if (parsed && (Array.isArray(parsed.ingredients) || Array.isArray(parsed.steps))) {
+          return {
+            recipe: {
+              title: parsed.title || options?.titleHint || "Untitled Recipe",
+              description: parsed.description || "",
+              servings: parsed.servings || "",
+              prep_time: parsed.prep_time || "",
+              cook_time: parsed.cook_time || "",
+              total_time: parsed.total_time || "",
+              ingredients: Array.isArray(parsed.ingredients) ? parsed.ingredients : [],
+              equipment: Array.isArray(parsed.equipment) ? parsed.equipment : [],
+              steps: Array.isArray(parsed.steps) ? parsed.steps : [],
+              tips: Array.isArray(parsed.tips) ? parsed.tips : [],
+              tags: Array.isArray(parsed.tags) ? parsed.tags : ["llm7-free"],
+              missing_or_assumed_details: Array.isArray(parsed.missing_or_assumed_details)
+                ? parsed.missing_or_assumed_details
+                : [],
+            },
+            modelUsed: `llm7:${model}`,
+            inputTokens: Number(data?.usage?.prompt_tokens || 0),
+            outputTokens: Number(data?.usage?.completion_tokens || 0),
+            isLocalFree: true,
+          };
         }
-      } catch {
-        // Gracefully fall back to built-in local draft parser below
+      } catch (e) {
+        lastError = e instanceof Error ? e.message : "Invalid JSON returned";
       }
     }
 
-    options?.onProgress?.(85, "Parsing transcript locally (0 cloud tokens)…");
-    return {
-      recipe: extractRecipeHeuristic(cleaned, options?.titleHint),
-      modelUsed: "open-local-draft-parser",
-      inputTokens: 0,
-      outputTokens: 0,
-      isLocalFree: true,
-    };
+    // Explicitly error out when free token allowance is exhausted (as requested!)
+    if (sawQuotaLimit) {
+      throw new Error(
+        `Free LLM7.io token limit reached. Please retry in ${shortestWait}, or add your own Gemini API key in Settings for reliable extraction.`
+      );
+    }
+
+    throw new Error(
+      `Free LLM7.io extraction failed (${lastError || "service unavailable"}). Try again shortly or add a Gemini API key in Settings.`
+    );
   }
 }

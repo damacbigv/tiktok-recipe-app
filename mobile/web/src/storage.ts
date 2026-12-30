@@ -11,7 +11,7 @@ export const DEFAULT_SETTINGS: MobileSettings = {
   provider_mode: "open_default",
   gemini_model: DEFAULT_GEMINI_MODEL,
   open_endpoint_url: "",
-  open_endpoint_model: "llama3.2",
+  open_endpoint_model: "gemma4:31b",
   companion_backend_url: "",
   transcript_prompt: DEFAULT_TRANSCRIPT_PROMPT,
   storage_policy: "auto_delete",
