@@ -5,8 +5,8 @@
 Leverage built-in and downloadable local models directly on phones/tablets for offline, zero-token recipe extraction and (eventually) transcription:
 
 ### Android (Pixel & Supported Devices)
-- [ ] **ML Kit GenAI / AICore (`Gemini Nano`)**: Investigate Google's on-device Prompt API on Pixel 8/9/10+ devices for zero-download, private recipe extraction from transcripts.
-- [ ] **Google AI Edge / LiteRT / MediaPipe LLM Inference**: Support downloading open-weight models locally (e.g., Gemma 3/4 quantized `.task` / `.litertlm` bundles) similar to Google AI Edge Gallery, with storage-size warnings and delete controls.
+- [x] **ML Kit GenAI / AICore (`Gemini Nano`)**: Integrated `com.google.mlkit:genai-prompt:1.0.0` via `GeminiNanoPlugin` + `GeminiNanoProvider` (status diagnostics, on-demand download, text recipe extraction; `minSdkVersion` bumped to 26). Note: Google's official Prompt API device support list covers Pixel 9/10/11+ — verify `checkStatus()` on Pixel 8 Pro.
+- [x] **Google AI Edge / LiteRT-LM**: Integrated `com.google.ai.edge.litertlm:litertlm-android:0.21.0` via `LocalGemmaPlugin.kt` + `LocalGemmaProvider.ts` with one-tap resumable download of ungated `gemma-4-E2B-it.litertlm` (~2.3 GB, works offline on Pixel 8 Pro), storage display, pause/resume, and two-tap delete controls.
 - [ ] **On-Device Audio Transcription**: Evaluate `whisper.cpp` (ARM64 NEON / NPU) for offline verbatim timestamped transcription directly from the temp TikTok MP4 stream.
 
 ### iOS / iPadOS (Equivalent Capability)

@@ -3,7 +3,7 @@ export type BuildVariant = "devKey" | "releaseClean" | "storeArtifacts";
 export type ThemeMode = "system" | "light" | "dark" | "kitchen";
 export type AccentPreset = "terracotta" | "sage" | "cobalt" | "plum";
 
-export type ProviderMode = "open_default" | "gemini_byok" | "openai_byok";
+export type ProviderMode = "open_default" | "local_gemma" | "gemini_nano" | "gemini_byok" | "openai_byok";
 export type StoragePolicy = "auto_delete" | "keep_local";
 
 export interface Ingredient {

@@ -156,6 +156,21 @@ import {
   OPENAI_MODELS,
   URL_SCHEME,
 } from "./config";
+import {
+  checkGeminiNanoStatus,
+  downloadGeminiNanoModel,
+  isGeminiNanoPlatformSupported,
+  type GeminiNanoStatus,
+} from "./llm/GeminiNanoProvider";
+import {
+  cancelLocalGemmaDownload,
+  deleteLocalGemma,
+  downloadLocalGemma,
+  formatBytesFriendly,
+  getLocalGemmaStatus,
+  isLocalGemmaPlatformSupported,
+  type LocalGemmaStatus,
+} from "./llm/LocalGemmaProvider";
 import { resolveLLMProvider } from "./llm/providerFactory";
 import {
   clearAllCachedMedia,
@@ -212,6 +227,12 @@ interface AppState {
   hasOpenAIKey: boolean;
   openaiKeyPreview: string;
   keyValidated: boolean;
+  localGemmaStatus: LocalGemmaStatus | null;
+  localGemmaConfirmDelete: boolean;
+  localGemmaNote: string;
+  geminiNanoStatus: GeminiNanoStatus | null;
+  geminiNanoBusy: boolean;
+  geminiNanoDownloadText: string;
   statusMessage: string;
   statusProgress: number;
   statusBusy: boolean;
@@ -234,6 +255,12 @@ const state: AppState = {
   hasOpenAIKey: false,
   openaiKeyPreview: "",
   keyValidated: false,
+  localGemmaStatus: null,
+  localGemmaConfirmDelete: false,
+  localGemmaNote: "",
+  geminiNanoStatus: null,
+  geminiNanoBusy: false,
+  geminiNanoDownloadText: "",
   statusMessage: "",
   statusProgress: 0,
   statusBusy: false,
@@ -287,6 +314,281 @@ async function refreshKeyState(): Promise<void> {
   state.hasOpenAIKey = Boolean(oai.key);
   state.openaiKeyPreview = maskApiKey(oai.key);
   if (!key) state.keyValidated = false;
+}
+
+async function refreshGeminiNanoStatus(): Promise<GeminiNanoStatus> {
+  const status = await checkGeminiNanoStatus();
+  state.geminiNanoStatus = status;
+  return status;
+}
+
+async function refreshLocalGemmaStatus(): Promise<LocalGemmaStatus> {
+  const status = await getLocalGemmaStatus();
+  state.localGemmaStatus = status;
+  return status;
+}
+
+function updateGemmaProgressInPlace(bytes: number, total: number, pct: number, message: string): void {
+  const pctText = `${pct}%`;
+  const subText =
+    total > 0
+      ? `${formatBytesFriendly(bytes)} of ${formatBytesFriendly(total)} · Keep this screen open`
+      : message;
+  document.querySelectorAll<HTMLElement>("[data-gemma-pct]").forEach((node) => {
+    node.textContent = pctText;
+  });
+  document.querySelectorAll<HTMLElement>("[data-gemma-bar]").forEach((node) => {
+    node.style.inlineSize = `${Math.max(2, pct)}%`;
+  });
+  document.querySelectorAll<HTMLElement>("[data-gemma-sub]").forEach((node) => {
+    node.textContent = subText;
+  });
+  document.querySelectorAll<HTMLElement>("[data-gemma-pill]").forEach((node) => {
+    node.textContent = `Setting up AI… ${pctText}`;
+  });
+}
+
+async function startOneTapGemmaDownload(): Promise<void> {
+  state.localGemmaConfirmDelete = false;
+  state.localGemmaNote = "";
+  state.settings.provider_mode = "local_gemma";
+  saveSettings(state.settings);
+
+  const prev = state.localGemmaStatus;
+  state.localGemmaStatus = {
+    state: "downloading",
+    modelName: prev?.modelName || "Gemma 4 E2B",
+    fileSizeBytes: 0,
+    expectedBytes: prev?.expectedBytes || 2_481_831_936,
+    partBytes: prev?.partBytes || 0,
+    bytesDownloaded: prev?.partBytes || 0,
+    totalBytes: prev?.totalBytes || 2_481_831_936,
+    percent: prev?.percent || 0,
+    freeBytes: prev?.freeBytes || 0,
+    backend: "",
+    message: "Connecting…",
+  };
+  render();
+  if (settingsDialog?.open) renderSettingsDialog();
+
+  try {
+    const finalStatus = await downloadLocalGemma((evt) => {
+      if (state.localGemmaStatus) {
+        state.localGemmaStatus.bytesDownloaded = evt.bytesDownloaded;
+        state.localGemmaStatus.totalBytes = evt.totalBytes;
+        state.localGemmaStatus.percent = evt.percent;
+        state.localGemmaStatus.message = evt.message;
+      }
+      if (evt.state === "downloading") {
+        updateGemmaProgressInPlace(evt.bytesDownloaded, evt.totalBytes, evt.percent, evt.message);
+      }
+    });
+    state.localGemmaStatus = finalStatus;
+    if (finalStatus.state === "ready") {
+      state.localGemmaNote = "All set! Gemma AI is now ready to organize recipes offline.";
+      state.statusMessage = "On-device Gemma AI is ready — paste a transcript anytime!";
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await refreshLocalGemmaStatus();
+    if (state.localGemmaStatus) {
+      state.localGemmaStatus.state = "error";
+      state.localGemmaStatus.message = msg;
+    }
+    state.localGemmaNote = msg;
+  } finally {
+    render();
+    if (settingsDialog?.open) renderSettingsDialog();
+  }
+}
+
+async function handlePauseGemmaDownload(): Promise<void> {
+  const st = await cancelLocalGemmaDownload();
+  state.localGemmaStatus = st;
+  state.localGemmaNote = "Paused. You can resume whenever you're ready.";
+  render();
+  if (settingsDialog?.open) renderSettingsDialog();
+}
+
+async function handleRemoveGemmaModel(): Promise<void> {
+  if (!state.localGemmaConfirmDelete) {
+    state.localGemmaConfirmDelete = true;
+    renderSettingsDialog();
+    return;
+  }
+  state.localGemmaConfirmDelete = false;
+  const st = await deleteLocalGemma();
+  state.localGemmaStatus = st;
+  if (state.settings.provider_mode === "local_gemma") {
+    state.settings.provider_mode = state.hasKey
+      ? "gemini_byok"
+      : state.hasOpenAIKey
+        ? "openai_byok"
+        : "open_default";
+    saveSettings(state.settings);
+  }
+  state.localGemmaNote = "Removed from your phone to free up space.";
+  render();
+  if (settingsDialog?.open) renderSettingsDialog();
+}
+
+function buildLocalGemmaCard(context: "home" | "settings"): HTMLElement {
+  const st = state.localGemmaStatus;
+  const isDownloading = st?.state === "downloading";
+  const isReady = st?.state === "ready";
+  const isError = st?.state === "error";
+  const isPaused = !isReady && !isDownloading && !isError && (st?.partBytes || 0) > 0;
+  const pct = st?.percent || 0;
+  const totalBytes = st?.totalBytes || st?.expectedBytes || 2_481_831_936;
+  const sizeLabel = formatBytesFriendly(isReady ? st?.fileSizeBytes || totalBytes : totalBytes);
+
+  const cardClass = `gemma-card no-print${isReady ? " is-ready" : isDownloading ? " is-downloading" : ""}`;
+
+  if (isDownloading) {
+    const pauseBtn = el("button", {
+      type: "button",
+      class: "btn btn-secondary btn-sm",
+      text: "Pause",
+    });
+    pauseBtn.addEventListener("click", () => {
+      void handlePauseGemmaDownload();
+    });
+
+    const fill = el("div", { class: "gemma-fill", "data-gemma-bar": "" });
+    fill.style.inlineSize = `${Math.max(2, pct)}%`;
+
+    return el("section", { class: cardClass, role: "status", "aria-live": "polite" }, [
+      el("div", { class: "gemma-head" }, [
+        el("h3", { class: "gemma-title", text: "Setting up Gemma AI…" }),
+        el("span", { class: "gemma-pct", "data-gemma-pct": "", text: `${pct}%` }),
+      ]),
+      el("div", { class: "gemma-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) }, [
+        fill,
+      ]),
+      el("p", {
+        class: "gemma-copy",
+        "data-gemma-sub": "",
+        text: `${formatBytesFriendly(st?.bytesDownloaded || 0)} of ${sizeLabel} · Keep this screen open`,
+      }),
+      el("div", { class: "gemma-actions" }, [pauseBtn]),
+    ]);
+  }
+
+  if (isReady) {
+    const active = state.settings.provider_mode === "local_gemma";
+    const useBtn = !active
+      ? el("button", {
+          type: "button",
+          class: "btn btn-primary btn-sm",
+          text: "Use On-Device AI",
+        })
+      : null;
+    if (useBtn) {
+      useBtn.addEventListener("click", () => {
+        state.settings.provider_mode = "local_gemma";
+        saveSettings(state.settings);
+        state.localGemmaConfirmDelete = false;
+        render();
+        if (settingsDialog?.open) renderSettingsDialog();
+      });
+    }
+
+    const testBtnLocal = context === "settings"
+      ? el("button", {
+          type: "button",
+          class: "btn btn-secondary btn-sm",
+          text: "Test",
+        })
+      : null;
+    if (testBtnLocal) {
+      testBtnLocal.addEventListener("click", async () => {
+        state.localGemmaNote = "Checking Gemma AI on your phone…";
+        renderSettingsDialog();
+        const { provider } = await resolveLLMProvider({ ...state.settings, provider_mode: "local_gemma" });
+        const res = await provider.testConnection();
+        state.localGemmaNote = res.message;
+        renderSettingsDialog();
+      });
+    }
+
+    const removeBtn = context === "settings"
+      ? el("button", {
+          type: "button",
+          class: state.localGemmaConfirmDelete ? "btn btn-danger btn-sm" : "btn btn-secondary btn-sm",
+          text: state.localGemmaConfirmDelete ? "Tap again to remove" : "Remove",
+        })
+      : null;
+    if (removeBtn) {
+      removeBtn.addEventListener("click", () => {
+        void handleRemoveGemmaModel();
+      });
+    }
+
+    return el("section", { class: cardClass }, [
+      el("div", { class: "gemma-head" }, [
+        el("h3", { class: "gemma-title", text: "On-Device Gemma AI" }),
+        el("span", { class: "pill pill-ok", text: active ? "Ready · Offline" : "Downloaded" }),
+      ]),
+      el("p", {
+        class: "gemma-copy",
+        text: `${sizeLabel} stored on your phone. Paste any recipe transcript to organize it privately — no internet needed.`,
+      }),
+      state.localGemmaNote ? el("p", { class: "gemma-meta", role: "status", text: state.localGemmaNote }) : null,
+      (useBtn || testBtnLocal || removeBtn)
+        ? el("div", { class: "gemma-actions" }, [useBtn, testBtnLocal, removeBtn])
+        : null,
+    ]);
+  }
+
+  const ctaLabel = isPaused
+    ? `Resume Download (${pct}%)`
+    : isError
+      ? "Try Again"
+      : `Download Gemma AI (${sizeLabel})`;
+
+  const dlBtn = el("button", {
+    type: "button",
+    class: "btn btn-primary gemma-cta",
+    text: ctaLabel,
+  });
+  dlBtn.addEventListener("click", () => {
+    void startOneTapGemmaDownload();
+  });
+
+  const altLink = context === "home"
+    ? el("button", {
+        type: "button",
+        class: "btn btn-secondary btn-sm",
+        text: "Other options",
+      })
+    : null;
+  if (altLink) {
+    altLink.addEventListener("click", openSettingsModal);
+  }
+
+  const freeText = st?.freeBytes && st.freeBytes > 0
+    ? ` · ${formatBytesFriendly(st.freeBytes)} free`
+    : "";
+
+  return el("section", { class: cardClass }, [
+    el("div", { class: "gemma-head" }, [
+      el("h3", { class: "gemma-title", text: "Set up On-Device AI in one tap" }),
+      el("span", { class: "pill", text: "Private & Offline" }),
+    ]),
+    el("p", {
+      class: "gemma-copy",
+      text: isError
+        ? st?.message || "Something interrupted setup. Tap Try Again when you're on Wi-Fi."
+        : isPaused
+          ? `Paused at ${pct}% (${formatBytesFriendly(st?.partBytes || 0)} saved). Tap below to pick up right where you left off.`
+          : "Turn pasted recipe transcripts into clean ingredients and steps right on your phone — no account, no API key, no cloud.",
+    }),
+    el("div", { class: "gemma-actions" }, [dlBtn, altLink]),
+    el("p", {
+      class: "gemma-meta",
+      text: `One-time ${sizeLabel} download · Wi-Fi recommended${freeText}`,
+    }),
+  ]);
 }
 
 function showBanner(msg: string, isError = false): void {
@@ -594,6 +896,10 @@ function buildTopBar(): HTMLElement {
   const hasFullAutoTranscribe =
     (state.settings.provider_mode === "gemini_byok" && state.hasKey) ||
     Boolean(state.settings.companion_backend_url.trim());
+  const isLocalGemma = state.settings.provider_mode === "local_gemma";
+  const gemmaState = state.localGemmaStatus?.state;
+  const isGeminiNano = state.settings.provider_mode === "gemini_nano";
+  const nanoReady = state.geminiNanoStatus?.status === "available";
   const hasOpenAI = state.settings.provider_mode === "openai_byok" && state.hasOpenAIKey;
 
   const providerPill = hasFullAutoTranscribe
@@ -604,6 +910,26 @@ function buildTopBar(): HTMLElement {
           ? "Companion Backend"
           : `Gemini · ${state.settings.gemini_model}`,
       })
+    : isLocalGemma
+      ? el("button", {
+          type: "button",
+          class: gemmaState === "ready" ? "pill pill-ok" : "pill pill-warn",
+          "data-gemma-pill": gemmaState === "downloading" ? "" : undefined,
+          text:
+            gemmaState === "ready"
+              ? "On-Device AI · Ready"
+              : gemmaState === "downloading"
+                ? `Setting up AI… ${state.localGemmaStatus?.percent || 0}%`
+                : "Set Up On-Device AI",
+        })
+    : isGeminiNano
+      ? el("button", {
+          type: "button",
+          class: nanoReady ? "pill pill-ok" : "pill pill-warn",
+          text: nanoReady
+            ? `Gemini Nano${state.geminiNanoStatus?.baseModelName ? ` · ${state.geminiNanoStatus.baseModelName}` : " (On-Device)"}`
+            : `Gemini Nano · ${state.geminiNanoStatus?.status || "check status"}`,
+        })
     : hasOpenAI
       ? el("button", {
           type: "button",
@@ -613,7 +939,7 @@ function buildTopBar(): HTMLElement {
       : el("button", {
           type: "button",
           class: "pill pill-warn",
-          text: "Connect AI Key",
+          text: "Set Up AI",
         });
   providerPill.addEventListener("click", openSettingsModal);
 
@@ -742,7 +1068,20 @@ function buildMainPane(): HTMLElement {
   const hasFullAutoTranscribe =
     (state.settings.provider_mode === "gemini_byok" && state.hasKey) ||
     Boolean(state.settings.companion_backend_url.trim());
+  const isLocalGemma = state.settings.provider_mode === "local_gemma";
+  const localGemmaReady = state.localGemmaStatus?.state === "ready";
+  const isGeminiNano = state.settings.provider_mode === "gemini_nano";
   const hasOpenAI = state.settings.provider_mode === "openai_byok" && state.hasOpenAIKey;
+
+  // One-tap On-Device Gemma AI setup card on Android (shown when downloading or before AI is set up)
+  if (
+    isLocalGemmaPlatformSupported() &&
+    (state.localGemmaStatus?.state === "downloading" ||
+      (isLocalGemma && !localGemmaReady) ||
+      (!hasFullAutoTranscribe && !hasOpenAI && !isGeminiNano && !isLocalGemma && !localGemmaReady))
+  ) {
+    main.append(buildLocalGemmaCard("home"));
+  }
 
   // Pending Share Sheet Guard Banner (capability-aware!)
   if (state.pendingShareUrl) {
@@ -766,7 +1105,11 @@ function buildMainPane(): HTMLElement {
         ])
       );
     } else {
-      const addKeyBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Connect AI Key" });
+      const addKeyBtn = el("button", {
+        type: "button",
+        class: "btn btn-primary btn-sm",
+        text: isLocalGemma || isGeminiNano ? "AI Settings" : "Set Up AI",
+      });
       addKeyBtn.addEventListener("click", openSettingsModal);
 
       main.append(
@@ -776,9 +1119,15 @@ function buildMainPane(): HTMLElement {
             el("span", { text: state.pendingShareUrl }),
             el("p", {
               class: "muted",
-              text: hasOpenAI
-                ? "Paste a transcript below to extract this recipe with OpenAI — or connect a free Google Gemini API key in Settings for automatic video transcription."
-                : "Connect a free Google Gemini API key in Settings to automatically transcribe & extract this video, or paste a transcript below.",
+              text: isLocalGemma
+                ? localGemmaReady
+                  ? "Paste the video's transcript below to turn it into a recipe card privately on your phone."
+                  : "Finish the one-tap Gemma AI download above, then paste the transcript below."
+                : isGeminiNano
+                  ? "Paste a transcript below to extract locally on-device with Gemini Nano (AICore) — or connect a free Google Gemini API key in Settings for automatic video transcription."
+                  : hasOpenAI
+                    ? "Paste a transcript below to extract this recipe with OpenAI — or connect a free Google Gemini API key in Settings for automatic video transcription."
+                    : "Use one-tap On-Device Gemma AI above, or add a free Google Gemini API key in Settings for automatic video transcription.",
             }),
           ]),
           el("div", { class: "row-wrap" }, [addKeyBtn, cancelBtn]),
@@ -850,9 +1199,15 @@ function buildMainPane(): HTMLElement {
         class: "muted",
         text: hasFullAutoTranscribe
           ? "Share directly from TikTok or paste a link to transcribe & extract automatically."
-          : hasOpenAI
-            ? "OpenAI mode: paste a transcript below to extract, or connect Gemini for auto-transcription."
-            : "Connect a free Google Gemini key or OpenAI key in Settings to unlock AI extraction.",
+          : isLocalGemma
+            ? localGemmaReady
+              ? "Private & offline — paste a recipe transcript below to organize it right on your phone."
+              : "Tap Download Gemma AI above to turn on private offline recipe extraction."
+            : isGeminiNano
+              ? "On-device Gemini Nano (AICore): paste a transcript below to extract locally with zero cloud tokens."
+              : hasOpenAI
+                ? "OpenAI mode: paste a transcript below to extract, or connect Gemini for auto-transcription."
+                : "Download Gemma AI for offline use, or add a free Google Gemini key in Settings.",
       }),
     ]),
     form,
@@ -861,14 +1216,20 @@ function buildMainPane(): HTMLElement {
   if (!hasFullAutoTranscribe) {
     const quickTrArea = el("textarea", {
       rows: 4,
-      placeholder: "Paste a recipe transcript here (optional timestamps like [00:12] …)",
+      placeholder: "Paste a recipe transcript or caption here…",
       "aria-label": "Paste recipe transcript",
     });
     const freeExtractBtn = el("button", {
       type: "button",
       class: "btn btn-primary btn-sm",
-      disabled: state.statusBusy,
-      text: hasOpenAI ? "Extract Recipe with OpenAI" : "Organize Transcript Locally",
+      disabled: state.statusBusy || (isLocalGemma && !localGemmaReady),
+      text: isLocalGemma
+        ? "Extract Recipe"
+        : isGeminiNano
+          ? "Extract Recipe with Gemini Nano"
+          : hasOpenAI
+            ? "Extract Recipe with OpenAI"
+            : "Organize Transcript Locally",
     });
     freeExtractBtn.addEventListener("click", () => {
       const targetUrl = urlInput.value.trim() || state.pendingShareUrl || "https://www.tiktok.com/";
@@ -877,25 +1238,29 @@ function buildMainPane(): HTMLElement {
     const unlockBtn = el("button", {
       type: "button",
       class: "btn btn-secondary btn-sm",
-      text: "Open AI Setup (Settings)",
+      text: "Settings",
     });
     unlockBtn.addEventListener("click", openSettingsModal);
 
     urlCard.append(
-      el("div", { class: "banner banner-info" }, [
-        el("span", {
-          text: hasOpenAI
-            ? "OpenAI extracts ingredients & steps from transcripts. Add a free Google Gemini API key in Settings for automatic TikTok video transcription."
-            : "Add a free Google Gemini API key (full video transcription + recipe) or an OpenAI API key (transcript → recipe) in Settings.",
-        }),
-        unlockBtn,
-      ]),
       el("div", { class: "field" }, [
-        el("label", { text: "Transcript" }),
+        el("label", { text: "Recipe Transcript" }),
         quickTrArea,
-        freeExtractBtn,
+        el("div", { class: "row-wrap" }, [freeExtractBtn, unlockBtn]),
       ])
     );
+    if (!isLocalGemma || localGemmaReady) {
+      urlCard.append(
+        el("p", {
+          class: "gemma-meta",
+          text: isLocalGemma
+            ? "Runs privately on your phone with no internet needed. Want automatic video transcription from TikTok links? Add a free Google Gemini key in Settings."
+            : hasOpenAI
+              ? "OpenAI extracts ingredients & steps from transcripts. Add a free Google Gemini API key in Settings for automatic TikTok video transcription."
+              : "Want automatic TikTok video transcription too? Add a free Google Gemini API key in Settings.",
+        })
+      );
+    }
   }
 
   if (state.statusBusy || state.statusMessage) {
@@ -1260,7 +1625,21 @@ function renderSettingsDialog(): void {
     accentRow.append(sw);
   }
 
-  // 2. AI Provider Setup (Google Gemini Free Tier Key or OpenAI / ChatGPT API Key)
+  // 2. AI Provider Setup (One-Tap On-Device Gemma AI, API Keys, or Pixel 9+ AICore)
+  const showLocalGemmaOption = isLocalGemmaPlatformSupported();
+  const showGeminiNanoOption = isGeminiNanoPlatformSupported();
+  const modeLocalGemma = el("input", {
+    type: "radio",
+    name: "provider_mode",
+    value: "local_gemma",
+    checked: s.provider_mode === "local_gemma",
+  });
+  const modeNano = el("input", {
+    type: "radio",
+    name: "provider_mode",
+    value: "gemini_nano",
+    checked: s.provider_mode === "gemini_nano",
+  });
   const modeGemini = el("input", {
     type: "radio",
     name: "provider_mode",
@@ -1395,12 +1774,89 @@ function renderSettingsDialog(): void {
       await setOpenAIApiKey(openaiKeyInput.value.trim());
       state.settings.provider_mode = "openai_byok";
       await refreshKeyState();
+    } else if (showLocalGemmaOption && modeLocalGemma.checked) {
+      state.settings.provider_mode = "local_gemma";
+    } else if (showGeminiNanoOption && modeNano.checked) {
+      state.settings.provider_mode = "gemini_nano";
+    } else if (modeGemini.checked) {
+      state.settings.provider_mode = "gemini_byok";
+    } else if (modeOpenAI.checked) {
+      state.settings.provider_mode = "openai_byok";
+    } else {
+      state.settings.provider_mode = "open_default";
     }
     const { provider } = await resolveLLMProvider(state.settings);
     const res = await provider.testConnection();
     state.keyValidated = res.ok;
+    if (state.settings.provider_mode === "gemini_nano") {
+      await refreshGeminiNanoStatus();
+    }
     testResult.textContent = `${res.ok ? "OK" : "Error"}: ${res.message}`;
   });
+
+  const nanoCheckBtn = el("button", {
+    type: "button",
+    class: "btn btn-secondary btn-sm",
+    disabled: state.geminiNanoBusy,
+    text: state.geminiNanoBusy ? "Checking…" : "Check AICore Status",
+  });
+  nanoCheckBtn.addEventListener("click", async () => {
+    state.geminiNanoBusy = true;
+    state.geminiNanoDownloadText = "";
+    renderSettingsDialog();
+    const st = await refreshGeminiNanoStatus();
+    state.geminiNanoBusy = false;
+    renderSettingsDialog();
+    render();
+    if (settingsDialog && settingsDialog.open) {
+      const liveStatus = settingsDialog.querySelector("#s-nano-status-msg");
+      if (liveStatus) liveStatus.textContent = st.message;
+    }
+  });
+
+  const nanoDownloadBtn = el("button", {
+    type: "button",
+    class: "btn btn-primary btn-sm",
+    disabled: state.geminiNanoBusy,
+    hidden: state.geminiNanoStatus?.status !== "downloadable",
+    text: "Download Gemini Nano",
+  });
+  nanoDownloadBtn.addEventListener("click", async () => {
+    state.geminiNanoBusy = true;
+    state.geminiNanoDownloadText = "Starting AICore model download…";
+    renderSettingsDialog();
+    try {
+      const st = await downloadGeminiNanoModel((evt) => {
+        if (evt.state === "started") {
+          const mb = evt.bytesToDownload ? ` (${(evt.bytesToDownload / (1024 * 1024)).toFixed(0)} MB)` : "";
+          state.geminiNanoDownloadText = `Downloading Gemini Nano${mb}…`;
+        } else if (evt.state === "progress") {
+          const dlMb = ((evt.totalBytesDownloaded || 0) / (1024 * 1024)).toFixed(1);
+          const totMb = evt.bytesToDownload ? ` / ${(evt.bytesToDownload / (1024 * 1024)).toFixed(0)} MB` : "";
+          state.geminiNanoDownloadText = `Downloaded ${dlMb} MB${totMb}…`;
+        } else if (evt.state === "completed") {
+          state.geminiNanoDownloadText = "Download complete! Gemini Nano is ready.";
+        } else if (evt.state === "failed") {
+          state.geminiNanoDownloadText = evt.message || "Download failed.";
+        }
+        const liveDl = settingsDialog?.querySelector("#s-nano-dl-msg");
+        if (liveDl) liveDl.textContent = state.geminiNanoDownloadText;
+      });
+      state.geminiNanoStatus = st;
+      state.geminiNanoDownloadText = st.message;
+    } catch (err) {
+      state.geminiNanoDownloadText = err instanceof Error ? err.message : String(err);
+    } finally {
+      state.geminiNanoBusy = false;
+      renderSettingsDialog();
+      render();
+    }
+  });
+
+  const nanoStatus = state.geminiNanoStatus;
+  const nanoBadgeText = nanoStatus
+    ? `Status: ${nanoStatus.status.toUpperCase()}${nanoStatus.baseModelName ? ` · ${nanoStatus.baseModelName}` : ""}${nanoStatus.tokenLimit ? ` · ${nanoStatus.tokenLimit} tok` : ""}`
+    : "Status: Not checked yet";
 
   const backendInput = el("input", {
     type: "url",
@@ -1435,11 +1891,15 @@ function renderSettingsDialog(): void {
 
   const saveSettingsBtn = el("button", { type: "button", class: "btn btn-primary", text: "Save Settings" });
   saveSettingsBtn.addEventListener("click", () => {
-    state.settings.provider_mode = modeGemini.checked
-      ? "gemini_byok"
-      : modeOpenAI.checked
-        ? "openai_byok"
-        : "open_default";
+    state.settings.provider_mode = showLocalGemmaOption && modeLocalGemma.checked
+      ? "local_gemma"
+      : showGeminiNanoOption && modeNano.checked
+        ? "gemini_nano"
+        : modeGemini.checked
+          ? "gemini_byok"
+          : modeOpenAI.checked
+            ? "openai_byok"
+            : "open_default";
     state.settings.gemini_model = geminiModelSelect.value;
     state.settings.openai_model = openaiModelSelect.value;
     state.settings.companion_backend_url = backendInput.value.trim();
@@ -1450,6 +1910,7 @@ function renderSettingsDialog(): void {
   });
 
   const body = el("div", { class: "dialog-body" }, [
+    showLocalGemmaOption ? buildLocalGemmaCard("settings") : null,
     el("fieldset", { class: "fieldset" }, [
       el("legend", { text: "Appearance & Kitchen Mode" }),
       el("div", { class: "field" }, [
@@ -1462,17 +1923,29 @@ function renderSettingsDialog(): void {
       ]),
     ]),
     el("fieldset", { class: "fieldset" }, [
-      el("legend", { text: "AI Account & API Keys" }),
+      el("legend", { text: "AI Mode & Optional API Keys" }),
       el("p", {
         class: "muted",
-        text: "Consumer Google/ChatGPT logins cannot directly power free-tier API calls in third-party apps. Grab your personal API key in one tap below — keys are stored encrypted in " +
+        text: "On-device Gemma AI works privately without any account or key. Optionally add a free Google Gemini or OpenAI key below (stored encrypted in " +
           getSecureStorageBackendLabel() +
-          ".",
+          ").",
       }),
+      showLocalGemmaOption
+        ? el("label", { class: "radio-card" }, [
+            modeLocalGemma,
+            el("span", {}, [
+              el("strong", { text: "On-Device Gemma AI (Recommended · Offline & Private)" }),
+              el("p", {
+                class: "muted",
+                text: "One-tap 2.3 GB download. Organizes pasted recipe transcripts right on your phone with zero accounts or cloud calls.",
+              }),
+            ]),
+          ])
+        : null,
       el("label", { class: "radio-card" }, [
         modeGemini,
         el("span", {}, [
-          el("strong", { text: "Google Gemini (Recommended · Free Tier Available)" }),
+          el("strong", { text: "Google Gemini (Free Key · Auto Video Transcription)" }),
           el("p", {
             class: "muted",
             text: "Full automatic TikTok video transcription + recipe extraction using your free Google AI Studio key.",
@@ -1492,10 +1965,10 @@ function renderSettingsDialog(): void {
       el("label", { class: "radio-card" }, [
         modeNone,
         el("span", {}, [
-          el("strong", { text: "No Key Yet (On-Device Draft Only)" }),
+          el("strong", { text: "No AI Yet (Simple Draft Parser)" }),
           el("p", {
             class: "muted",
-            text: "Save TikTok links and organize pasted transcripts locally with zero external API calls.",
+            text: "Save TikTok links and organize pasted transcripts with basic offline rules.",
           }),
         ]),
       ]),
@@ -1517,6 +1990,48 @@ function renderSettingsDialog(): void {
         el("label", { for: "s-openai-model", text: "OpenAI model tier" }),
         openaiModelSelect,
       ]),
+      showGeminiNanoOption
+        ? el(
+            "details",
+            {
+              class: "advanced-details",
+              open: s.provider_mode === "gemini_nano",
+            },
+            [
+              el("summary", { text: "Advanced: Built-in Pixel Gemini Nano (Pixel 9+)" }),
+              el("div", { class: "field" }, [
+                el("label", { class: "radio-card" }, [
+                  modeNano,
+                  el("span", {}, [
+                    el("strong", { text: "Built-in Gemini Nano (AICore)" }),
+                    el("p", {
+                      class: "muted",
+                      text: "Uses Google's built-in system AI on supported phones (Pixel 9, 10, 11+). Not available on Pixel 8 Pro.",
+                    }),
+                  ]),
+                ]),
+                el("span", {
+                  class: `pill${nanoStatus?.status === "available" ? " pill-ok" : " pill-warn"}`,
+                  text: nanoBadgeText,
+                }),
+                el("p", {
+                  id: "s-nano-status-msg",
+                  class: "muted",
+                  text: nanoStatus?.message || "Tap 'Check AICore Status' to verify whether Gemini Nano is available on this device.",
+                }),
+                state.geminiNanoDownloadText
+                  ? el("p", {
+                      id: "s-nano-dl-msg",
+                      class: "muted",
+                      role: "status",
+                      text: state.geminiNanoDownloadText,
+                    })
+                  : null,
+                el("div", { class: "row-wrap" }, [nanoCheckBtn, nanoDownloadBtn]),
+              ]),
+            ]
+          )
+        : null,
       el("div", { class: "row-wrap" }, [testBtn]),
       testResult,
       el("div", { class: "field" }, [
@@ -1709,6 +2224,19 @@ async function boot(): Promise<void> {
   }
 
   render();
+  // Non-blocking on-device model status checks on Android
+  if (isLocalGemmaPlatformSupported()) {
+    void refreshLocalGemmaStatus().then(() => {
+      render();
+      if (settingsDialog?.open) renderSettingsDialog();
+    });
+  }
+  if (isGeminiNanoPlatformSupported()) {
+    void refreshGeminiNanoStatus().then(() => {
+      render();
+      if (settingsDialog?.open) renderSettingsDialog();
+    });
+  }
   // Soft clipboard auto-detect prompt on launch
   checkClipboardForTikTokUrl();
 }

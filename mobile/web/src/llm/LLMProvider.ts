@@ -23,7 +23,7 @@ export interface ExtractOptions {
  * and the optional Bring-Your-Own-Key Gemini provider.
  */
 export interface LLMProvider {
-  readonly id: "open_default" | "gemini_byok" | "openai_byok";
+  readonly id: "open_default" | "local_gemma" | "gemini_nano" | "gemini_byok" | "openai_byok";
   readonly label: string;
   readonly requiresApiKey: boolean;
 

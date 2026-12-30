@@ -21,6 +21,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SecureVaultPlugin.class);
         registerPlugin(TikTokExtractorPlugin.class);
         registerPlugin(PdfPrintPlugin.class);
+        registerPlugin(GeminiNanoPlugin.class);
+        registerPlugin(LocalGemmaPlugin.class);
         super.onCreate(savedInstanceState);
         captureIncomingIntent(getIntent());
     }
