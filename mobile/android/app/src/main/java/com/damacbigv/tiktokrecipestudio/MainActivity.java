@@ -20,6 +20,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(SecureVaultPlugin.class);
         registerPlugin(TikTokExtractorPlugin.class);
+        registerPlugin(PdfPrintPlugin.class);
         super.onCreate(savedInstanceState);
         captureIncomingIntent(getIntent());
     }

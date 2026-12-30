@@ -1,7 +1,133 @@
 import { App as CapApp } from "@capacitor/app";
 import { Clipboard } from "@capacitor/clipboard";
-import { Capacitor } from "@capacitor/core";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { Share } from "@capacitor/share";
+
+interface NativePdfPrintPlugin {
+  printHtml(options: { html: string; jobName: string }): Promise<void>;
+}
+const NativePdfPrint = registerPlugin<NativePdfPrintPlugin>("PdfPrint");
+
+function escapeHtml(text: string): string {
+  return String(text || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function isShareCancelError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || "")).toLowerCase();
+  return msg.includes("cancel") || msg.includes("abort") || msg.includes("dismiss");
+}
+
+function buildPrintableRecipeHtml(rec: RecipeRecord): string {
+  const title = rec.recipe?.title || rec.title || "TikTok Recipe";
+  const meta = [
+    rec.uploader ? `@${rec.uploader}` : "",
+    rec.duration_string ? `Duration: ${rec.duration_string}` : "",
+    rec.model_used ? `Model: ${rec.model_used}` : "",
+  ]
+    .filter(Boolean)
+    .map(escapeHtml)
+    .join(" · ");
+
+  const stats = [
+    rec.recipe?.servings ? ["Servings", rec.recipe.servings] : null,
+    rec.recipe?.prep_time ? ["Prep Time", rec.recipe.prep_time] : null,
+    rec.recipe?.cook_time ? ["Cook Time", rec.recipe.cook_time] : null,
+    rec.recipe?.total_time ? ["Total Time", rec.recipe.total_time] : null,
+  ].filter(Boolean) as Array<[string, string]>;
+
+  const statsHtml = stats.length
+    ? `<div class="stats">${stats
+        .map(([k, v]) => `<div class="stat"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`)
+        .join("")}</div>`
+    : "";
+
+  const thumbHtml =
+    rec.thumbnail_url && rec.thumbnail_url.startsWith("data:image/")
+      ? `<img class="thumb" src="${rec.thumbnail_url}" alt="">`
+      : "";
+
+  const ingredientsHtml = rec.recipe?.ingredients?.length
+    ? `<h2>Ingredients</h2><ul class="ing">${rec.recipe.ingredients
+        .map((ing) => {
+          const qty = [ing.quantity, ing.unit].filter(Boolean).join(" ");
+          const notes = ing.notes ? ` <span class="muted">(${escapeHtml(ing.notes)})</span>` : "";
+          return `<li><span class="box"></span><span>${qty ? `<strong>${escapeHtml(qty)}</strong> ` : ""}${escapeHtml(ing.item)}${notes}</span></li>`;
+        })
+        .join("")}</ul>`
+    : "";
+
+  const equipHtml = rec.recipe?.equipment?.length
+    ? `<h2>Equipment</h2><p>${rec.recipe.equipment.map(escapeHtml).join(" · ")}</p>`
+    : "";
+
+  const stepsHtml = rec.recipe?.steps?.length
+    ? `<h2>Step-by-Step Instructions</h2><ol class="steps">${rec.recipe.steps
+        .map((s) => {
+          const head = [
+            s.title ? escapeHtml(s.title) : "",
+            s.duration ? `<span class="muted">(${escapeHtml(s.duration)})</span>` : "",
+            s.timestamp ? `<span class="ts">[${escapeHtml(s.timestamp)}]</span>` : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          return `<li class="step"><span class="num">${s.step_number}</span><div>${head ? `<div class="shead">${head}</div>` : ""}<p>${escapeHtml(s.instruction)}</p></div></li>`;
+        })
+        .join("")}</ol>`
+    : "";
+
+  const tipsHtml = rec.recipe?.tips?.length
+    ? `<h2>Tips</h2><ul>${rec.recipe.tips.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>`
+    : "";
+
+  const transcriptHtml = rec.transcript_raw
+    ? `<div class="page-break"></div><h2>Verbatim Transcript</h2>${
+        rec.transcript_segments.length
+          ? `<div class="tr">${rec.transcript_segments
+              .map(
+                (seg) =>
+                  `<div class="tr-row"><span class="ts">${escapeHtml(seg.timestamp)}</span><span>${seg.speaker ? `<strong>${escapeHtml(seg.speaker)}:</strong> ` : ""}${escapeHtml(seg.text)}</span></div>`
+              )
+              .join("")}</div>`
+          : `<p style="white-space:pre-wrap">${escapeHtml(rec.transcript_raw)}</p>`
+      }`
+    : "";
+
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+    @page { size: letter; margin: 0.55in; }
+    body { font-family: -apple-system, Roboto, sans-serif; color: #1f1a16; line-height: 1.45; font-size: 11pt; margin: 0; }
+    .hero { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-top: 5px solid #c2410c; padding-top: 12px; }
+    .thumb { width: 92px; height: 122px; object-fit: cover; border-radius: 8px; border: 1px solid #ddd4c6; flex-shrink: 0; }
+    h1 { font-family: Georgia, serif; font-size: 22pt; margin: 0 0 4px; line-height: 1.15; }
+    h2 { font-family: Georgia, serif; font-size: 14pt; margin: 16px 0 6px; padding-bottom: 3px; border-bottom: 1px solid #ddd4c6; break-after: avoid; }
+    .meta { color: #5c534a; font-size: 9pt; margin: 0 0 6px; }
+    .src { color: #c2410c; font-size: 8.5pt; word-break: break-all; margin: 0; }
+    .stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+    .stat { background: #f6f2eb; border: 1px solid #ddd4c6; border-radius: 6px; padding: 6px 10px; font-size: 9pt; display: flex; flex-direction: column; }
+    .stat span { font-size: 7pt; text-transform: uppercase; color: #5c534a; font-weight: 700; }
+    .ing { list-style: none; padding: 0; margin: 0; }
+    .ing li { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; border-bottom: 1px solid #eee8de; break-inside: avoid; }
+    .box { width: 11px; height: 11px; border: 1.5px solid #c2410c; display: inline-block; margin-top: 3px; flex-shrink: 0; }
+    .steps { list-style: none; padding: 0; margin: 0; }
+    .step { display: flex; gap: 10px; background: #f6f2eb; border: 1px solid #ddd4c6; border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; break-inside: avoid; }
+    .num { background: #c2410c; color: #fff; font-weight: 700; width: 22px; height: 22px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 9.5pt; }
+    .shead { font-weight: 700; margin-bottom: 2px; }
+    .step p { margin: 0; }
+    .ts { font-family: monospace; color: #c2410c; font-weight: 700; font-size: 9pt; }
+    .muted { color: #5c534a; }
+    .page-break { page-break-before: always; break-before: page; }
+    .tr-row { display: flex; gap: 10px; padding: 4px 6px; border-bottom: 1px solid #eee8de; font-size: 9.5pt; break-inside: avoid; }
+    .tr-row .ts { min-width: 48px; }
+    .tr-row:nth-child(even) { background: #f6f2eb; }
+  </style></head><body>
+    <div class="hero"><div><h1>${escapeHtml(title)}</h1>${meta ? `<p class="meta">${meta}</p>` : ""}${rec.recipe?.description ? `<p>${escapeHtml(rec.recipe.description)}</p>` : ""}<p class="src">${escapeHtml(rec.source_url)}</p></div>${thumbHtml}</div>
+    ${statsHtml}${ingredientsHtml}${equipHtml}${stepsHtml}${tipsHtml}${transcriptHtml}
+  </body></html>`;
+}
 import {
   APP_VERSION,
   BUILD_VARIANT,
@@ -731,21 +857,47 @@ function buildWorkbench(rec: RecipeRecord): HTMLElement {
     const md = renderRecipeMarkdown(rec);
     try {
       if (Capacitor.isNativePlatform()) {
-        await Share.share({ title: rec.title, text: md });
+        await Share.share({ title: rec.recipe?.title || rec.title, text: md });
       } else {
         await navigator.clipboard.writeText(md);
         showBanner("Recipe Markdown copied to clipboard.");
       }
-    } catch {
-      showBanner("Copy failed — select text from the transcript box.", true);
+    } catch (err) {
+      // User dismissed/canceled the native share sheet — do NOT show an error!
+      if (isShareCancelError(err)) {
+        return;
+      }
+      // Genuine share error: gracefully copy to clipboard instead
+      try {
+        if (Capacitor.isNativePlatform()) {
+          await Clipboard.write({ string: md });
+        } else {
+          await navigator.clipboard.writeText(md);
+        }
+        showBanner("Recipe Markdown copied to clipboard.");
+      } catch {
+        showBanner("Could not share or copy recipe.", true);
+      }
     }
   });
 
   const printBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Print / PDF" });
-  printBtn.addEventListener("click", () => {
+  printBtn.addEventListener("click", async () => {
+    const jobName = rec.recipe?.title || rec.title || "TikTok Recipe";
     const backend = state.settings.companion_backend_url.trim().replace(/\/+$/, "");
     if (backend && rec.provider_mode === "companion_backend") {
       window.open(`${backend}/api/recipes/${encodeURIComponent(rec.id)}/pdf?layout=multipage`, "_blank");
+      return;
+    }
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await NativePdfPrint.printHtml({
+          html: buildPrintableRecipeHtml(rec),
+          jobName,
+        });
+      } catch (err) {
+        showBanner(err instanceof Error ? err.message : "Could not open print dialog.", true);
+      }
     } else {
       window.print();
     }
