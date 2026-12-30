@@ -8,6 +8,7 @@ export interface TranscribeOptions {
   prompt: string;
   captionHint?: string;
   mediaBlob?: Blob;
+  storagePolicy?: "auto_delete" | "keep_local";
   onProgress?: (percent: number, message: string) => void;
 }
 

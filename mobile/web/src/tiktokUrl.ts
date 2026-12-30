@@ -65,7 +65,10 @@ export function normalizeTikTokUrl(rawInput: string): { url: string; videoId: st
 
   parsed.protocol = "https:";
   const host = parsed.hostname.toLowerCase();
-  const isShortLink = host === "vm.tiktok.com" || host === "vt.tiktok.com";
+  const isShortLink =
+    host === "vm.tiktok.com" ||
+    host === "vt.tiktok.com" ||
+    parsed.pathname.startsWith("/t/");
 
   // Strip noisy tracking query params for canonical storage & dedupe
   const keepParams = new URLSearchParams();

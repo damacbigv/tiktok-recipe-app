@@ -199,25 +199,47 @@ async function processTikTokUrl(rawUrl: string, manualTranscript = ""): Promise<
       let trIn = 0;
       let trOut = 0;
       let isLocalFree = !provider.requiresApiKey;
+      let resolvedId = recipeId;
+      let resolvedUrl = normalized.url;
+      let resolvedUploader = "";
+      let resolvedDuration = "";
+      let resolvedTitleHint = `TikTok Recipe ${recipeId}`;
 
       if (!transcript) {
         state.statusProgress = 35;
         state.statusMessage = `Attempting transcription via ${provider.label}…`;
         render();
-        const tr = await provider.transcribe(normalized.url, {
+        const tr = (await provider.transcribe(normalized.url, {
           prompt: state.settings.transcript_prompt || DEFAULT_TRANSCRIPT_PROMPT,
+          storagePolicy: state.settings.storage_policy,
           onProgress: (pct, msg) => {
             state.statusProgress = pct;
             state.statusMessage = msg;
             render();
           },
-        });
+        })) as Awaited<ReturnType<typeof provider.transcribe>> & {
+          metadata?: {
+            videoId?: string;
+            canonicalUrl?: string;
+            title?: string;
+            uploader?: string;
+            durationSeconds?: number;
+          };
+        };
         transcript = tr.transcript;
         segments = tr.segments;
         trModel = tr.modelUsed;
         trIn = tr.inputTokens;
         trOut = tr.outputTokens;
         isLocalFree = tr.isLocalFree;
+        if (tr.metadata?.videoId) resolvedId = tr.metadata.videoId;
+        if (tr.metadata?.canonicalUrl) resolvedUrl = tr.metadata.canonicalUrl;
+        if (tr.metadata?.uploader) resolvedUploader = tr.metadata.uploader;
+        if (tr.metadata?.title) resolvedTitleHint = tr.metadata.title;
+        if (tr.metadata?.durationSeconds) {
+          const secs = Math.max(0, Math.round(tr.metadata.durationSeconds));
+          resolvedDuration = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+        }
       }
 
       state.statusProgress = 72;
@@ -225,7 +247,8 @@ async function processTikTokUrl(rawUrl: string, manualTranscript = ""): Promise<
       render();
 
       const extracted = await provider.extractRecipe(transcript, {
-        titleHint: `TikTok Recipe ${recipeId}`,
+        titleHint: resolvedTitleHint,
+        captionContext: resolvedTitleHint,
         onProgress: (pct, msg) => {
           state.statusProgress = pct;
           state.statusMessage = msg;
@@ -236,14 +259,14 @@ async function processTikTokUrl(rawUrl: string, manualTranscript = ""): Promise<
       const now = new Date().toISOString();
       const totalTokens = trIn + trOut + extracted.inputTokens + extracted.outputTokens;
       const record: RecipeRecord = {
-        id: recipeId,
+        id: resolvedId,
         created_at: now,
         updated_at: now,
         status: "complete",
-        source_url: normalized.url,
-        title: extracted.recipe.title || `TikTok Recipe ${recipeId}`,
-        uploader: "",
-        duration_string: "",
+        source_url: resolvedUrl,
+        title: extracted.recipe.title || resolvedTitleHint,
+        uploader: resolvedUploader,
+        duration_string: resolvedDuration,
         transcript_prompt: state.settings.transcript_prompt || DEFAULT_TRANSCRIPT_PROMPT,
         transcript_raw: transcript,
         transcript_segments: segments,

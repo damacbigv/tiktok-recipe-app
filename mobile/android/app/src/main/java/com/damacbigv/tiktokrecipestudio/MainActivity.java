@@ -19,6 +19,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(SecureVaultPlugin.class);
+        registerPlugin(TikTokExtractorPlugin.class);
         super.onCreate(savedInstanceState);
         captureIncomingIntent(getIntent());
     }

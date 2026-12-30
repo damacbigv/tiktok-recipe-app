@@ -12,6 +12,82 @@ from google.genai import types
 from app.config import AppConfig, DEFAULT_TRANSCRIPT_PROMPT, get_effective_gemini_key
 from app.models import ExtractedRecipe
 
+FALLBACK_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+]
+
+TRANSIENT_MARKERS = (
+    "503",
+    "500",
+    "429",
+    "unavailable",
+    "high demand",
+    "overloaded",
+    "resource_exhausted",
+    "temporarily",
+    "deadline exceeded",
+    "try again later",
+)
+
+
+def _is_transient_or_unavailable_model(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(marker in msg for marker in TRANSIENT_MARKERS) or (
+        "404" in msg and "no longer available" in msg
+    )
+
+
+def _model_candidates(primary_model: str) -> list[str]:
+    first = (primary_model or "").strip()
+    ordered = [first] if first else []
+    for m in FALLBACK_MODELS:
+        if m not in ordered:
+            ordered.append(m)
+    return ordered
+
+
+def _generate_with_retry_and_fallback(
+    client: genai.Client,
+    primary_model: str,
+    contents,
+    config: types.GenerateContentConfig,
+    *,
+    on_status=None,
+    stage: str = "transcribing",
+    pct: int = 65,
+):
+    """Call generate_content with exponential backoff retry and automatic fallback models on 503/429."""
+    candidates = _model_candidates(primary_model)
+    last_exc: Exception | None = None
+
+    for m_idx, model in enumerate(candidates):
+        max_attempts = 2 if m_idx == 0 else 2
+        for attempt in range(max_attempts):
+            try:
+                if on_status and (m_idx > 0 or attempt > 0):
+                    on_status(
+                        stage,
+                        pct,
+                        f"Retrying with {model} (temporary high demand on previous attempt)...",
+                    )
+                response = client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=config,
+                )
+                return response, model
+            except Exception as exc:
+                last_exc = exc
+                if not _is_transient_or_unavailable_model(exc):
+                    raise
+                if attempt + 1 < max_attempts:
+                    time.sleep(1.5 * (2 ** attempt))
+                # Otherwise fall through to next fallback model
+    raise last_exc or RuntimeError("All Gemini models are temporarily unavailable. Please try again.")
+
 
 def _get_client(cfg: AppConfig) -> genai.Client:
     api_key, _source = get_effective_gemini_key(cfg)
@@ -25,15 +101,16 @@ def _get_client(cfg: AppConfig) -> genai.Client:
 def test_gemini_connection(cfg: AppConfig) -> dict:
     """Verify the configured Gemini API key and model respond cleanly."""
     client = _get_client(cfg)
-    response = client.models.generate_content(
-        model=cfg.gemini_model,
-        contents="Reply with OK.",
-        config=types.GenerateContentConfig(temperature=0.0),
+    response, model_used = _generate_with_retry_and_fallback(
+        client,
+        cfg.gemini_model,
+        "Reply with OK.",
+        types.GenerateContentConfig(temperature=0.0),
     )
     text = (response.text or "").strip()
     return {
         "ok": True,
-        "model": cfg.gemini_model,
+        "model": model_used,
         "reply": text[:80],
     }
 
@@ -88,10 +165,14 @@ def transcribe_video_with_gemini_usage(
             on_status("transcribing", 65, "Generating verbatim transcript with timestamps...")
 
         prompt = (cfg.transcript_prompt or DEFAULT_TRANSCRIPT_PROMPT).strip()
-        response = client.models.generate_content(
-            model=cfg.gemini_model,
-            contents=[uploaded, prompt],
-            config=types.GenerateContentConfig(temperature=0.1),
+        response, _used_model = _generate_with_retry_and_fallback(
+            client,
+            cfg.gemini_model,
+            [uploaded, prompt],
+            types.GenerateContentConfig(temperature=0.1),
+            on_status=on_status,
+            stage="transcribing",
+            pct=65,
         )
         transcript = (response.text or "").strip()
         if not transcript:
@@ -157,10 +238,11 @@ def extract_recipe_from_transcript_usage(
             ]
         )
 
-    response = client.models.generate_content(
-        model=cfg.gemini_model,
-        contents="\n".join(user_parts),
-        config=types.GenerateContentConfig(
+    response, _used_model = _generate_with_retry_and_fallback(
+        client,
+        cfg.gemini_model,
+        "\n".join(user_parts),
+        types.GenerateContentConfig(
             system_instruction=system_instruction,
             temperature=0.2,
             response_mime_type="application/json",

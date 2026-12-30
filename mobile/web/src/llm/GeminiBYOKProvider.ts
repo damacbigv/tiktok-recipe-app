@@ -1,3 +1,4 @@
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { DEFAULT_GEMINI_MODEL } from "../config";
 import { parseTranscriptSegments } from "../tiktokUrl";
 import type {
@@ -9,6 +10,56 @@ import type {
 import type { ExtractOptions, LLMProvider, TranscribeOptions } from "./LLMProvider";
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
+const FALLBACK_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-3.6-flash",
+  "gemini-3.8-flash",
+];
+
+interface NativeTikTokExtractorPlugin {
+  transcribeTikTokWithGemini(options: {
+    url: string;
+    apiKey: string;
+    model: string;
+    prompt: string;
+    storagePolicy: string;
+  }): Promise<{
+    transcript: string;
+    modelUsed: string;
+    inputTokens: number;
+    outputTokens: number;
+    videoId?: string;
+    canonicalUrl?: string;
+    title?: string;
+    uploader?: string;
+    durationSeconds?: number;
+  }>;
+}
+
+const NativeExtractor = registerPlugin<NativeTikTokExtractorPlugin>("TikTokExtractor");
+
+function isTransientError(status: number, message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    status === 503 ||
+    status === 500 ||
+    status === 429 ||
+    lower.includes("unavailable") ||
+    lower.includes("high demand") ||
+    lower.includes("overloaded") ||
+    lower.includes("resource_exhausted") ||
+    (status === 404 && lower.includes("no longer available"))
+  );
+}
+
+function getModelCandidates(primary: string): string[] {
+  const list = primary.trim() ? [primary.trim()] : [];
+  for (const m of FALLBACK_MODELS) {
+    if (!list.includes(m)) list.push(m);
+  }
+  return list;
+}
 
 const RECIPE_JSON_SCHEMA = {
   type: "OBJECT",
@@ -86,30 +137,50 @@ export class GeminiBYOKProvider implements LLMProvider {
     }
   }
 
-  private async postGenerate(body: Record<string, unknown>): Promise<Record<string, any>> {
+  private async postGenerate(
+    body: Record<string, unknown>,
+    onProgress?: (percent: number, message: string) => void
+  ): Promise<{ data: Record<string, any>; modelUsed: string }> {
     this.assertKey();
-    const modelName = (this.model || DEFAULT_GEMINI_MODEL).trim();
-    const url = `${GEMINI_BASE}/models/${encodeURIComponent(modelName)}:generateContent`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": this.apiKey.trim(),
-      },
-      body: JSON.stringify(body),
-    });
+    const candidates = getModelCandidates(this.model || DEFAULT_GEMINI_MODEL);
+    let lastError: Error | null = null;
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = data?.error?.message || `Gemini API returned HTTP ${res.status}.`;
-      throw new Error(msg);
+    for (let mIdx = 0; mIdx < candidates.length; mIdx++) {
+      const modelName = candidates[mIdx];
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (mIdx > 0 || attempt > 0) {
+          onProgress?.(78, `Retrying with ${modelName} (temporary high demand)…`);
+        }
+        const url = `${GEMINI_BASE}/models/${encodeURIComponent(modelName)}:generateContent`;
+        const res = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": this.apiKey.trim(),
+          },
+          body: JSON.stringify(body),
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          return { data, modelUsed: modelName };
+        }
+        const msg = String(data?.error?.message || `Gemini API returned HTTP ${res.status}.`);
+        lastError = new Error(msg);
+        if (!isTransientError(res.status, msg)) {
+          throw lastError;
+        }
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      }
     }
-    return data;
+    throw lastError || new Error("All Gemini models are temporarily unavailable. Please try again.");
   }
 
   async testConnection(): Promise<ProviderTestResult> {
     try {
-      const data = await this.postGenerate({
+      const { data, modelUsed } = await this.postGenerate({
         contents: [{ parts: [{ text: "Reply with OK." }] }],
         generationConfig: { temperature: 0.0 },
       });
@@ -117,8 +188,8 @@ export class GeminiBYOKProvider implements LLMProvider {
       return {
         ok: true,
         provider: this.label,
-        model: this.model,
-        message: `Connected to ${this.model} ("${reply.slice(0, 40)}").`,
+        model: modelUsed,
+        message: `Connected to ${modelUsed} ("${reply.slice(0, 40)}").`,
       };
     } catch (err) {
       return {
@@ -130,33 +201,68 @@ export class GeminiBYOKProvider implements LLMProvider {
     }
   }
 
-  async transcribe(_sourceUrl: string, options: TranscribeOptions): Promise<TranscriptionResult> {
+  async transcribe(sourceUrl: string, options: TranscribeOptions): Promise<TranscriptionResult> {
     this.assertKey();
+
+    // Native standalone Android streaming path (no Companion Backend needed!)
+    if (!options.mediaBlob && Capacitor.isNativePlatform()) {
+      options.onProgress?.(40, "Streaming TikTok video natively & transcribing with Gemini…");
+      const storagePolicy =
+        (options as TranscribeOptions & { storagePolicy?: string }).storagePolicy || "auto_delete";
+      const nativeRes = await NativeExtractor.transcribeTikTokWithGemini({
+        url: sourceUrl,
+        apiKey: this.apiKey.trim(),
+        model: this.model || DEFAULT_GEMINI_MODEL,
+        prompt: options.prompt,
+        storagePolicy,
+      });
+      if (!nativeRes?.transcript) {
+        throw new Error("Gemini returned an empty transcript.");
+      }
+      return {
+        transcript: nativeRes.transcript,
+        segments: parseTranscriptSegments(nativeRes.transcript),
+        modelUsed: nativeRes.modelUsed || this.model,
+        inputTokens: Number(nativeRes.inputTokens || 0),
+        outputTokens: Number(nativeRes.outputTokens || 0),
+        isLocalFree: false,
+        metadata: {
+          videoId: nativeRes.videoId,
+          canonicalUrl: nativeRes.canonicalUrl,
+          title: nativeRes.title,
+          uploader: nativeRes.uploader,
+          durationSeconds: nativeRes.durationSeconds,
+        },
+      } as TranscriptionResult & { metadata?: Record<string, unknown> };
+    }
 
     if (!options.mediaBlob) {
       throw new Error(
-        "Direct streaming transcription needs a temporary video/audio stream (connect a Companion Backend URL for TikTok extraction) or paste a transcript below."
+        "Direct streaming transcription needs the Android/iOS app (native extractor) or a Companion Backend URL, or paste a transcript below."
       );
     }
 
     options.onProgress?.(45, "Processing media stream in memory with Gemini…");
     const buffer = new Uint8Array(await options.mediaBlob.arrayBuffer());
-    const data = await this.postGenerate({
-      contents: [
-        {
-          parts: [
-            {
-              inline_data: {
-                mime_type: options.mediaBlob.type || "video/mp4",
-                data: bytesToBase64(buffer),
+    const { data, modelUsed } = await this.postGenerate(
+      {
+        contents: [
+          {
+            parts: [
+              {
+                inline_data: {
+                  mime_type: options.mediaBlob.type || "video/mp4",
+                  data: bytesToBase64(buffer),
+                },
               },
-            },
-            { text: options.prompt },
-          ],
-        },
-      ],
-      generationConfig: { temperature: 0.1 },
-    });
+              { text: options.prompt },
+            ],
+          },
+        ],
+        generationConfig: { temperature: 0.1 },
+      },
+      options.onProgress
+    );
 
     const transcript = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
     if (!transcript) {
@@ -166,7 +272,7 @@ export class GeminiBYOKProvider implements LLMProvider {
     return {
       transcript,
       segments: parseTranscriptSegments(transcript),
-      modelUsed: this.model,
+      modelUsed,
       inputTokens: Number(usage.promptTokenCount || 0),
       outputTokens: Number(usage.candidatesTokenCount || 0),
       isLocalFree: false,
@@ -179,34 +285,37 @@ export class GeminiBYOKProvider implements LLMProvider {
     if (!cleaned) throw new Error("Transcript is empty.");
 
     options?.onProgress?.(78, `Extracting recipe with ${this.model}…`);
-    const data = await this.postGenerate({
-      systemInstruction: {
-        parts: [
-          {
-            text:
-              "You are an expert culinary editor. Read the verbatim transcript and return accurate ingredients and chronological step-by-step instructions. Do not invent unstated quantities; record omissions in missing_or_assumed_details. Preserve MM:SS timestamps on matching steps.",
-          },
-        ],
-      },
-      contents: [
-        {
+    const { data, modelUsed } = await this.postGenerate(
+      {
+        systemInstruction: {
           parts: [
             {
-              text: [
-                "### Verbatim Transcript",
-                cleaned,
-                options?.captionContext ? `\n### Video Caption Context\n${options.captionContext}` : "",
-              ].join("\n"),
+              text:
+                "You are an expert culinary editor. Read the verbatim transcript and return accurate ingredients and chronological step-by-step instructions. Do not invent unstated quantities; record omissions in missing_or_assumed_details. Preserve MM:SS timestamps on matching steps.",
             },
           ],
         },
-      ],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: "application/json",
-        responseSchema: RECIPE_JSON_SCHEMA,
+        contents: [
+          {
+            parts: [
+              {
+                text: [
+                  "### Verbatim Transcript",
+                  cleaned,
+                  options?.captionContext ? `\n### Video Caption Context\n${options.captionContext}` : "",
+                ].join("\n"),
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.2,
+          responseMimeType: "application/json",
+          responseSchema: RECIPE_JSON_SCHEMA,
+        },
       },
-    });
+      options?.onProgress
+    );
 
     const rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
     if (!rawText) throw new Error("Gemini returned an empty recipe response.");
@@ -229,7 +338,7 @@ export class GeminiBYOKProvider implements LLMProvider {
           ? parsed.missing_or_assumed_details
           : [],
       },
-      modelUsed: this.model,
+      modelUsed,
       inputTokens: Number(usage.promptTokenCount || 0),
       outputTokens: Number(usage.candidatesTokenCount || 0),
       isLocalFree: false,
