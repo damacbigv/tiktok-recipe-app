@@ -89,3 +89,14 @@ tests/
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
 ```
+
+## Mobile App (Android + iOS/iPadOS)
+
+The cross-platform **Capacitor** mobile wrapper lives in [`mobile/`](mobile/) inside this same repository:
+
+- [`mobile/README.md`](mobile/README.md) — Quick commands (`typecheck`, `test`, `build:releaseClean`, `build:devKey`, `android:artifacts`)
+- [`mobile/docs/PORT_NOTES.md`](mobile/docs/PORT_NOTES.md) — API audit of this FastAPI service, CORS/CORP notes, and standalone mobile architecture
+- [`mobile/RELEASE_CHECKLIST.md`](mobile/RELEASE_CHECKLIST.md) — Google Play $0.99 paid app setup, privacy disclosures, and App Store checklist
+- [`mobile/ios/README_IOS_SCAFFOLD.md`](mobile/ios/README_IOS_SCAFFOLD.md) — Xcode Share Extension & App Group signing steps
+
+*(Tag `v1.0.0` marks the desktop/web-only baseline prior to adding `mobile/`.)*

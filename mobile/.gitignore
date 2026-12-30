@@ -1,0 +1,43 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-devkey/
+.vite/
+
+# Local Variant Secrets (NEVER commit)
+.env
+.env.local
+.env.devkey
+.env.devkey.local
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+GoogleService-Info.plist
+
+# Built Mobile Artifacts (generated locally / CI)
+artifacts/
+*.aab
+*.apk
+*.ipa
+*.dSYM.zip
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/public/
+android/app/src/main/res/xml/config.xml
+
+# iOS
+ios/App/Pods/
+ios/App/build/
+ios/App/DerivedData/
+ios/App/App/public/
+xcuserdata/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

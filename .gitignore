@@ -24,3 +24,26 @@ downloads/
 .DS_Store
 .vscode/
 .idea/
+
+# Mobile (Capacitor Android + iOS/iPadOS) build outputs & secrets
+mobile/node_modules/
+mobile/dist/
+mobile/dist-devkey/
+mobile/artifacts/
+mobile/.env.devkey
+mobile/.env.devkey.local
+*.jks
+*.keystore
+keystore.properties
+*.aab
+*.apk
+*.ipa
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+mobile/android/app/src/main/assets/public/
+mobile/ios/App/Pods/
+mobile/ios/App/build/
+mobile/ios/App/DerivedData/
+mobile/ios/App/App/public/

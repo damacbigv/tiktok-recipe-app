@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" data-theme="system" data-accent="terracotta">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#c2410c">
+  <title>TikTok Recipe Studio</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <script>
+    try {
+      var tm = localStorage.getItem("trs-theme-mode") || "system";
+      var ac = localStorage.getItem("trs-accent") || "terracotta";
+      document.documentElement.dataset.theme = tm;
+      document.documentElement.dataset.accent = ac;
+      document.querySelector('meta[name="color-scheme"]').content =
+        tm === "dark" ? "dark" : (tm === "light" || tm === "kitchen") ? "light" : "light dark";
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="./src/styles.css">
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

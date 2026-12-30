@@ -1,0 +1,1075 @@
+import { App as CapApp } from "@capacitor/app";
+import { Clipboard } from "@capacitor/clipboard";
+import { Capacitor } from "@capacitor/core";
+import { Share } from "@capacitor/share";
+import {
+  APP_VERSION,
+  BUILD_VARIANT,
+  DEFAULT_TRANSCRIPT_PROMPT,
+  GEMINI_MODELS,
+  URL_SCHEME,
+} from "./config";
+import { resolveLLMProvider } from "./llm/providerFactory";
+import {
+  clearAllCachedMedia,
+  getCachedMediaStats,
+  registerTempMedia,
+  withStoragePolicyCleanup,
+} from "./mediaCache";
+import {
+  clearGeminiApiKey,
+  consumePendingNativeSharedUrl,
+  getGeminiApiKey,
+  getSecureStorageBackendLabel,
+  maskApiKey,
+  setGeminiApiKey,
+} from "./secureStorage";
+import {
+  applyTheme,
+  deleteRecipeById,
+  loadIngredientChecks,
+  loadRecipes,
+  loadSettings,
+  renderRecipeMarkdown,
+  saveIngredientChecks,
+  saveSettings,
+  upsertRecipe,
+} from "./storage";
+import {
+  extractTikTokUrlFromText,
+  normalizeTikTokUrl,
+  parseTranscriptSegments,
+} from "./tiktokUrl";
+import type {
+  AccentPreset,
+  MobileSettings,
+  RecipeRecord,
+  StoragePolicy,
+  ThemeMode,
+} from "./types";
+import { el } from "./ui";
+
+interface AppState {
+  settings: MobileSettings;
+  recipes: RecipeRecord[];
+  activeId: string | null;
+  pendingShareUrl: string | null;
+  clipboardHintUrl: string | null;
+  mobileView: "extract" | "library" | "recipe";
+  hasKey: boolean;
+  keySource: "vault" | "devKey" | "none";
+  keyPreview: string;
+  keyValidated: boolean;
+  statusMessage: string;
+  statusProgress: number;
+  statusBusy: boolean;
+  lastError: string;
+  searchQuery: string;
+}
+
+const state: AppState = {
+  settings: loadSettings(),
+  recipes: loadRecipes(),
+  activeId: null,
+  pendingShareUrl: null,
+  clipboardHintUrl: null,
+  mobileView: "extract",
+  hasKey: false,
+  keySource: "none",
+  keyPreview: "",
+  keyValidated: false,
+  statusMessage: "",
+  statusProgress: 0,
+  statusBusy: false,
+  lastError: "",
+  searchQuery: "",
+};
+
+state.activeId = state.recipes[0]?.id ?? null;
+
+const root = document.getElementById("app")!;
+let settingsDialog: HTMLDialogElement | null = null;
+let urlInputRef: HTMLInputElement | null = null;
+let manualTranscriptRef: HTMLTextAreaElement | null = null;
+
+async function refreshKeyState(): Promise<void> {
+  const { key, source } = await getGeminiApiKey();
+  state.hasKey = Boolean(key);
+  state.keySource = source;
+  state.keyPreview = maskApiKey(key);
+  if (!key) state.keyValidated = false;
+}
+
+function showBanner(msg: string, isError = false): void {
+  state.statusMessage = msg;
+  state.lastError = isError ? msg : "";
+  render();
+}
+
+async function processTikTokUrl(rawUrl: string, manualTranscript = ""): Promise<void> {
+  state.lastError = "";
+  state.statusBusy = true;
+  state.statusProgress = 10;
+  state.statusMessage = "Normalizing TikTok link…";
+  render();
+
+  let normalized: { url: string; videoId: string | null; isShortLink: boolean };
+  try {
+    normalized = normalizeTikTokUrl(rawUrl);
+  } catch (err) {
+    state.statusBusy = false;
+    state.lastError = err instanceof Error ? err.message : String(err);
+    render();
+    return;
+  }
+
+  const recipeId = normalized.videoId || `tt-${Date.now()}`;
+  const tempId = `${recipeId}-${Date.now()}.tmp`;
+
+  try {
+    await withStoragePolicyCleanup(tempId, state.settings.storage_policy, async () => {
+      // Optional Companion Backend path (full yt-dlp + streaming transcription)
+      const backendUrl = state.settings.companion_backend_url.trim().replace(/\/+$/, "");
+      if (backendUrl && !manualTranscript.trim()) {
+        state.statusProgress = 25;
+        state.statusMessage = "Sending link to Companion Backend…";
+        render();
+
+        const startRes = await fetch(`${backendUrl}/api/process`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Storage-Policy": state.settings.storage_policy,
+          },
+          body: JSON.stringify({ url: normalized.url, run_ai: true }),
+        });
+        if (!startRes.ok) {
+          throw new Error(`Companion Backend returned HTTP ${startRes.status}.`);
+        }
+        const job = await startRes.json();
+        const finished = await pollCompanionJob(backendUrl, job.job_id);
+        if (finished.recipe_id) {
+          const recRes = await fetch(`${backendUrl}/api/recipes/${encodeURIComponent(finished.recipe_id)}`);
+          if (recRes.ok) {
+            const remote = await recRes.json();
+            const record: RecipeRecord = {
+              id: remote.id,
+              created_at: remote.created_at,
+              updated_at: remote.updated_at,
+              status: remote.status,
+              source_url: remote.source_url,
+              title: remote.recipe?.title || remote.metadata?.title || `TikTok ${remote.id}`,
+              uploader: remote.metadata?.uploader || "",
+              duration_string: remote.metadata?.duration_string || "",
+              transcript_prompt: remote.transcript_prompt || state.settings.transcript_prompt,
+              transcript_raw: remote.transcript_raw || "",
+              transcript_segments: remote.transcript_segments || [],
+              recipe: remote.recipe || null,
+              model_used: remote.model_used || "companion-backend",
+              provider_mode: "companion_backend",
+              token_usage: remote.token_usage || null,
+              notes: remote.notes || "",
+            };
+            state.recipes = upsertRecipe(record);
+            state.activeId = record.id;
+            state.mobileView = "recipe";
+            state.pendingShareUrl = null;
+            state.statusProgress = 100;
+            state.statusMessage = "Recipe imported from Companion Backend!";
+            return;
+          }
+        }
+      }
+
+      // Register simulated temp media metadata only when user chooses to keep local copy
+      if (state.settings.storage_policy === "keep_local") {
+        registerTempMedia({
+          id: tempId,
+          url: normalized.url,
+          sizeBytes: 0,
+          createdAt: new Date().toISOString(),
+          temporary: true,
+        });
+      }
+
+      const { provider } = await resolveLLMProvider(state.settings);
+      let transcript = manualTranscript.trim();
+      let segments = parseTranscriptSegments(transcript);
+      let trModel: string = provider.id;
+      let trIn = 0;
+      let trOut = 0;
+      let isLocalFree = !provider.requiresApiKey;
+
+      if (!transcript) {
+        state.statusProgress = 35;
+        state.statusMessage = `Attempting transcription via ${provider.label}…`;
+        render();
+        const tr = await provider.transcribe(normalized.url, {
+          prompt: state.settings.transcript_prompt || DEFAULT_TRANSCRIPT_PROMPT,
+          onProgress: (pct, msg) => {
+            state.statusProgress = pct;
+            state.statusMessage = msg;
+            render();
+          },
+        });
+        transcript = tr.transcript;
+        segments = tr.segments;
+        trModel = tr.modelUsed;
+        trIn = tr.inputTokens;
+        trOut = tr.outputTokens;
+        isLocalFree = tr.isLocalFree;
+      }
+
+      state.statusProgress = 72;
+      state.statusMessage = `Extracting ingredients & steps via ${provider.label}…`;
+      render();
+
+      const extracted = await provider.extractRecipe(transcript, {
+        titleHint: `TikTok Recipe ${recipeId}`,
+        onProgress: (pct, msg) => {
+          state.statusProgress = pct;
+          state.statusMessage = msg;
+          render();
+        },
+      });
+
+      const now = new Date().toISOString();
+      const totalTokens = trIn + trOut + extracted.inputTokens + extracted.outputTokens;
+      const record: RecipeRecord = {
+        id: recipeId,
+        created_at: now,
+        updated_at: now,
+        status: "complete",
+        source_url: normalized.url,
+        title: extracted.recipe.title || `TikTok Recipe ${recipeId}`,
+        uploader: "",
+        duration_string: "",
+        transcript_prompt: state.settings.transcript_prompt || DEFAULT_TRANSCRIPT_PROMPT,
+        transcript_raw: transcript,
+        transcript_segments: segments,
+        recipe: extracted.recipe,
+        model_used:
+          trModel === extracted.modelUsed ? trModel : `${trModel} + ${extracted.modelUsed}`,
+        provider_mode: state.settings.provider_mode,
+        token_usage: {
+          transcription_input_tokens: trIn,
+          transcription_output_tokens: trOut,
+          recipe_input_tokens: extracted.inputTokens,
+          recipe_output_tokens: extracted.outputTokens,
+          total_tokens: totalTokens,
+          is_local_free: isLocalFree && extracted.isLocalFree,
+        },
+        notes: "",
+      };
+
+      state.recipes = upsertRecipe(record);
+      state.activeId = record.id;
+      state.mobileView = "recipe";
+      state.pendingShareUrl = null;
+      state.statusProgress = 100;
+      state.statusMessage = "Recipe saved!";
+    });
+  } catch (err) {
+    state.lastError = err instanceof Error ? err.message : String(err);
+    state.statusMessage = "";
+    // Save URL stub so user can paste transcript cleanly without losing the shared link
+    const now = new Date().toISOString();
+    const existing = state.recipes.find((r) => r.id === recipeId);
+    if (!existing) {
+      const stub: RecipeRecord = {
+        id: recipeId,
+        created_at: now,
+        updated_at: now,
+        status: "downloaded",
+        source_url: normalized.url,
+        title: normalized.isShortLink ? "Shared TikTok (short link)" : `TikTok ${recipeId}`,
+        uploader: "",
+        duration_string: "",
+        transcript_prompt: state.settings.transcript_prompt,
+        transcript_raw: manualTranscript.trim(),
+        transcript_segments: parseTranscriptSegments(manualTranscript),
+        recipe: null,
+        model_used: "",
+        provider_mode: state.settings.provider_mode,
+        notes: "",
+        error_message: state.lastError,
+      };
+      state.recipes = upsertRecipe(stub);
+      state.activeId = stub.id;
+      state.mobileView = "recipe";
+    }
+  } finally {
+    state.statusBusy = false;
+    render();
+  }
+}
+
+async function pollCompanionJob(backendUrl: string, jobId: string): Promise<{ recipe_id?: string }> {
+  for (let i = 0; i < 180; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const res = await fetch(`${backendUrl}/api/jobs/${encodeURIComponent(jobId)}`);
+    if (!res.ok) throw new Error("Lost connection to Companion Backend job.");
+    const job = await res.json();
+    state.statusProgress = Number(job.progress_percent || 50);
+    state.statusMessage = String(job.message || "Processing…");
+    render();
+    if (job.stage === "completed") return job;
+    if (job.stage === "failed") throw new Error(String(job.error || "Companion job failed."));
+  }
+  throw new Error("Timed out waiting for Companion Backend.");
+}
+
+async function checkClipboardForTikTokUrl(): Promise<void> {
+  try {
+    const text = Capacitor.isNativePlatform()
+      ? (await Clipboard.read()).value
+      : await navigator.clipboard.readText();
+    const found = extractTikTokUrlFromText(text || "");
+    if (found && found !== state.pendingShareUrl) {
+      state.clipboardHintUrl = found;
+      render();
+    }
+  } catch {
+    // Clipboard permission denied or unsupported — stay silent
+  }
+}
+
+function handleIncomingSharedUrl(raw: string): void {
+  const found = extractTikTokUrlFromText(raw) || raw.trim();
+  if (!found) return;
+  try {
+    const norm = normalizeTikTokUrl(found);
+    state.pendingShareUrl = norm.url;
+    state.clipboardHintUrl = null;
+    if (urlInputRef) urlInputRef.value = norm.url;
+    state.mobileView = "extract";
+    render();
+  } catch (err) {
+    state.lastError = err instanceof Error ? err.message : String(err);
+    render();
+  }
+}
+
+function openSettingsModal(): void {
+  if (!settingsDialog) return;
+  renderSettingsDialog();
+  settingsDialog.showModal();
+}
+
+function buildTopBar(): HTMLElement {
+  const providerPill =
+    state.settings.provider_mode === "gemini_byok" && state.hasKey
+      ? el("button", {
+          type: "button",
+          class: "pill pill-ok",
+          text: `BYOK · ${state.settings.gemini_model}`,
+        })
+      : el("button", {
+          type: "button",
+          class: "pill",
+          text: "Open / Default (No Key)",
+        });
+  providerPill.addEventListener("click", openSettingsModal);
+
+  const settingsBtn = el("button", {
+    type: "button",
+    class: "btn btn-secondary btn-sm",
+    text: "Settings",
+  });
+  settingsBtn.addEventListener("click", openSettingsModal);
+
+  const actions: HTMLElement[] = [providerPill, settingsBtn];
+  if (BUILD_VARIANT === "devKey") {
+    actions.unshift(el("span", { class: "pill pill-warn", text: "devKey build" }));
+  }
+
+  return el("header", { class: "topbar" }, [
+    el("div", { class: "brand" }, [
+      el("span", { class: "brand-mark", "aria-hidden": "true", text: "T" }),
+      el("div", {}, [
+        el("h1", { class: "brand-title", text: "TikTok Recipe Studio" }),
+        el("p", {
+          class: "brand-sub",
+          text: `v${APP_VERSION} · ${state.settings.storage_policy === "auto_delete" ? "Auto-delete temp media" : "Keep local copy"}`,
+        }),
+      ]),
+    ]),
+    el("div", { class: "topbar-actions" }, actions),
+  ]);
+}
+
+function buildSidebar(): HTMLElement {
+  const search = el("input", {
+    type: "search",
+    placeholder: "Search recipes…",
+    value: state.searchQuery,
+    "aria-label": "Search saved recipes",
+  });
+  search.addEventListener("input", () => {
+    state.searchQuery = search.value;
+    renderLibraryItems(listContainer);
+  });
+
+  const listContainer = el("div", { class: "library-list", role: "list" });
+  renderLibraryItems(listContainer);
+
+  const cls = state.mobileView === "library" ? "sidebar mobile-open" : "sidebar";
+  return el("aside", { class: cls, "aria-label": "Saved recipe library" }, [
+    el("div", { class: "row-wrap" }, [
+      el("strong", { text: `Library (${state.recipes.length})` }),
+    ]),
+    search,
+    listContainer,
+  ]);
+}
+
+function renderLibraryItems(container: HTMLElement): void {
+  container.replaceChildren();
+  const q = state.searchQuery.trim().toLowerCase();
+  const items = state.recipes.filter((r) => {
+    if (!q) return true;
+    return [r.title, r.recipe?.title, r.uploader, r.source_url]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase()
+      .includes(q);
+  });
+
+  if (items.length === 0) {
+    container.append(
+      el("p", {
+        class: "muted",
+        text: "No saved recipes yet. Share a TikTok link or paste one in the URL bar.",
+      })
+    );
+    return;
+  }
+
+  for (const rec of items) {
+    const btn = el(
+      "button",
+      {
+        type: "button",
+        role: "listitem",
+        class: `library-item${rec.id === state.activeId ? " active" : ""}`,
+      },
+      [
+        el("strong", { text: rec.recipe?.title || rec.title || `Recipe ${rec.id}` }),
+        el("span", {
+          text: [rec.status, rec.model_used || rec.provider_mode].filter(Boolean).join(" · "),
+        }),
+      ]
+    );
+    btn.addEventListener("click", () => {
+      state.activeId = rec.id;
+      state.mobileView = "recipe";
+      render();
+    });
+    container.append(btn);
+  }
+}
+
+function buildMainPane(): HTMLElement {
+  const main = el("main", { class: "main-pane" });
+
+  // Pending Share Sheet Guard Banner (auto-queued with Cancel / Edit)
+  if (state.pendingShareUrl) {
+    const cancelBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Cancel" });
+    cancelBtn.addEventListener("click", () => {
+      state.pendingShareUrl = null;
+      render();
+    });
+    const runBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Process Now" });
+    runBtn.addEventListener("click", () => processTikTokUrl(state.pendingShareUrl!));
+
+    main.append(
+      el("div", { class: "banner banner-share no-print", role: "status" }, [
+        el("div", {}, [
+          el("strong", { text: "Shared from TikTok: " }),
+          el("span", { text: state.pendingShareUrl }),
+        ]),
+        el("div", { class: "row-wrap" }, [runBtn, cancelBtn]),
+      ])
+    );
+  }
+
+  // Clipboard Auto-Detect Prompt
+  if (state.clipboardHintUrl && !state.pendingShareUrl) {
+    const useBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Use Link" });
+    useBtn.addEventListener("click", () => handleIncomingSharedUrl(state.clipboardHintUrl!));
+    const dismissBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Dismiss" });
+    dismissBtn.addEventListener("click", () => {
+      state.clipboardHintUrl = null;
+      render();
+    });
+    main.append(
+      el("div", { class: "banner banner-info no-print" }, [
+        el("span", { text: `TikTok link detected in clipboard: ${state.clipboardHintUrl}` }),
+        el("div", { class: "row-wrap" }, [useBtn, dismissBtn]),
+      ])
+    );
+  }
+
+  // URL Input Card
+  const urlInput = el("input", {
+    type: "url",
+    placeholder: "Paste TikTok link (tiktok.com, vm.tiktok.com, vt.tiktok.com)…",
+    value: state.pendingShareUrl || "",
+    "aria-label": "TikTok video URL",
+    required: true,
+  });
+  urlInputRef = urlInput;
+
+  const pasteBtn = el("button", { type: "button", class: "btn btn-secondary", text: "Paste" });
+  pasteBtn.addEventListener("click", async () => {
+    await checkClipboardForTikTokUrl();
+    if (state.clipboardHintUrl) {
+      urlInput.value = state.clipboardHintUrl;
+    }
+  });
+
+  const submitBtn = el("button", {
+    type: "submit",
+    class: "btn btn-primary",
+    disabled: state.statusBusy,
+    text: state.statusBusy ? "Processing…" : "Extract Recipe",
+  });
+
+  const form = el("form", { class: "url-form" }, [urlInput, pasteBtn, submitBtn]);
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    processTikTokUrl(urlInput.value);
+  });
+
+  const urlCard = el("section", { class: "card no-print" }, [
+    el("div", { class: "row-wrap" }, [
+      el("strong", { text: "Add TikTok Recipe" }),
+      el("span", {
+        class: "muted",
+        text: "Share directly from TikTok or paste a link below.",
+      }),
+    ]),
+    form,
+  ]);
+
+  if (state.statusBusy || state.statusMessage) {
+    urlCard.append(
+      el("div", { class: "progress-wrap", role: "status", "aria-live": "polite" }, [
+        el("progress", { max: 100, value: state.statusProgress }),
+        el("p", { class: "muted", text: state.statusMessage }),
+      ])
+    );
+  }
+  if (state.lastError) {
+    urlCard.append(el("div", { class: "banner banner-error", role: "alert", text: state.lastError }));
+  }
+
+  main.append(urlCard);
+
+  // Active Recipe Workbench
+  const active = state.recipes.find((r) => r.id === state.activeId) ?? null;
+  if (active && (state.mobileView !== "library" || window.innerWidth >= 820)) {
+    main.append(buildWorkbench(active));
+  } else if (!active) {
+    main.append(
+      el("section", { class: "card" }, [
+        el("h2", { class: "recipe-title", text: "Ready to cook — no account or API key required" }),
+        el("p", {
+          class: "muted",
+          text: "Works out of the box in Open/Default mode with zero ads and zero subscriptions beyond the $0.99 purchase. Optionally open Settings → Advanced / BYOK to store your own Gemini API key in OS secure storage (Android Keystore / iOS Keychain) or connect a companion desktop backend.",
+        }),
+      ])
+    );
+  }
+
+  return main;
+}
+
+function buildWorkbench(rec: RecipeRecord): HTMLElement {
+  const wrap = el("div", { class: "workbench-wrap" });
+  const grid = el("div", { class: "workbench-grid" });
+
+  // Left: Recipe card
+  const left = el("section", { class: "card" });
+  const shareMdBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Share / Copy" });
+  shareMdBtn.addEventListener("click", async () => {
+    const md = renderRecipeMarkdown(rec);
+    try {
+      if (Capacitor.isNativePlatform()) {
+        await Share.share({ title: rec.title, text: md });
+      } else {
+        await navigator.clipboard.writeText(md);
+        showBanner("Recipe Markdown copied to clipboard.");
+      }
+    } catch {
+      showBanner("Copy failed — select text from the transcript box.", true);
+    }
+  });
+
+  const printBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Print / PDF" });
+  printBtn.addEventListener("click", () => {
+    const backend = state.settings.companion_backend_url.trim().replace(/\/+$/, "");
+    if (backend && rec.provider_mode === "companion_backend") {
+      window.open(`${backend}/api/recipes/${encodeURIComponent(rec.id)}/pdf?layout=multipage`, "_blank");
+    } else {
+      window.print();
+    }
+  });
+
+  const delBtn = el("button", { type: "button", class: "btn btn-danger btn-sm", text: "Delete" });
+  delBtn.addEventListener("click", () => {
+    state.recipes = deleteRecipeById(rec.id);
+    state.activeId = state.recipes[0]?.id ?? null;
+    state.mobileView = "library";
+    render();
+  });
+
+  left.append(
+    el("div", { class: "row-wrap no-print" }, [
+      el("span", { class: "pill", text: rec.status }),
+      rec.token_usage
+        ? el("span", {
+            class: "pill",
+            text: rec.token_usage.is_local_free
+              ? "0 cloud tokens"
+              : `${(rec.token_usage.total_tokens / 1000).toFixed(1)}k tokens`,
+          })
+        : null,
+      shareMdBtn,
+      printBtn,
+      delBtn,
+    ]),
+    el("h2", { class: "recipe-title", text: rec.recipe?.title || rec.title })
+  );
+
+  if (rec.recipe?.description) {
+    left.append(el("p", { class: "muted", text: rec.recipe.description }));
+  }
+
+  const stats = [
+    rec.recipe?.servings ? `Servings: ${rec.recipe.servings}` : "",
+    rec.recipe?.prep_time ? `Prep: ${rec.recipe.prep_time}` : "",
+    rec.recipe?.cook_time ? `Cook: ${rec.recipe.cook_time}` : "",
+    rec.recipe?.total_time ? `Total: ${rec.recipe.total_time}` : "",
+  ].filter(Boolean);
+  if (stats.length > 0) {
+    left.append(
+      el(
+        "div",
+        { class: "stats-row" },
+        stats.map((s) => el("span", { class: "stat-chip", text: s }))
+      )
+    );
+  }
+
+  if (rec.recipe && rec.recipe.ingredients.length > 0) {
+    const checks = loadIngredientChecks(rec.id);
+    const list = el("ul", { class: "ingredient-list" });
+    rec.recipe.ingredients.forEach((ing, idx) => {
+      const key = `${idx}-${ing.item}`;
+      const cb = el("input", { type: "checkbox", id: `ing-${rec.id}-${idx}` });
+      cb.checked = Boolean(checks[key]);
+      cb.addEventListener("change", () => {
+        const next = loadIngredientChecks(rec.id);
+        next[key] = cb.checked;
+        saveIngredientChecks(rec.id, next);
+      });
+      const text = [ing.quantity, ing.unit, ing.item].filter(Boolean).join(" ");
+      list.append(
+        el("li", {}, [
+          el("label", { for: cb.id }, [
+            cb,
+            el("span", { text: ing.notes ? `${text} (${ing.notes})` : text }),
+          ]),
+        ])
+      );
+    });
+    left.append(el("h3", { class: "section-heading", text: "Ingredients" }), list);
+  }
+
+  if (rec.recipe && rec.recipe.steps.length > 0) {
+    const ol = el("ol", { class: "steps-list" });
+    for (const step of rec.recipe.steps) {
+      ol.append(
+        el("li", { class: "step-card" }, [
+          el("span", { class: "step-num", text: String(step.step_number) }),
+          el("div", {}, [
+            el("strong", {
+              text: [step.title, step.duration, step.timestamp ? `[${step.timestamp}]` : ""]
+                .filter(Boolean)
+                .join(" · "),
+            }),
+            el("p", { text: step.instruction }),
+          ]),
+        ])
+      );
+    }
+    left.append(el("h3", { class: "section-heading", text: "Step-by-Step Instructions" }), ol);
+  } else {
+    left.append(
+      el("div", { class: "banner banner-info" }, [
+        el("span", {
+          text: "Paste a transcript in the right panel (or connect a Companion Backend / BYOK key) to extract structured ingredients and steps.",
+        }),
+      ])
+    );
+  }
+
+  // Right: Transcript & Manual Entry
+  const right = el("section", { class: "card" }, [
+    el("h3", { class: "section-heading", text: "Verbatim Transcript" }),
+    el("p", { class: "muted", text: `Source: ${rec.source_url}` }),
+  ]);
+
+  if (rec.transcript_segments.length > 0) {
+    const box = el("div", { class: "transcript-box" });
+    for (const seg of rec.transcript_segments) {
+      box.append(
+        el("div", { class: "tr-row" }, [
+          el("span", { class: "tr-ts", text: seg.timestamp }),
+          el("span", { text: seg.speaker ? `${seg.speaker}: ${seg.text}` : seg.text }),
+        ])
+      );
+    }
+    right.append(box);
+  } else if (rec.transcript_raw) {
+    right.append(el("p", { text: rec.transcript_raw }));
+  }
+
+  const trArea = el("textarea", {
+    rows: 5,
+    placeholder: "Paste verbatim transcript here (optional timestamps like [00:12] …)",
+    "aria-label": "Paste or edit verbatim transcript",
+  });
+  trArea.value = rec.transcript_raw;
+  manualTranscriptRef = trArea;
+
+  const extractBtn = el("button", {
+    type: "button",
+    class: "btn btn-primary btn-sm",
+    text: "Extract Recipe from Transcript",
+  });
+  extractBtn.addEventListener("click", () => {
+    processTikTokUrl(rec.source_url, manualTranscriptRef?.value || "");
+  });
+
+  right.append(
+    el("div", { class: "field no-print" }, [
+      el("label", { text: "Manual / Editable Transcript" }),
+      trArea,
+      extractBtn,
+    ])
+  );
+
+  grid.append(left, right);
+  wrap.append(grid);
+  return wrap;
+}
+
+function buildMobileNav(): HTMLElement {
+  const mkBtn = (label: string, view: AppState["mobileView"]) => {
+    const b = el("button", {
+      type: "button",
+      text: label,
+      "aria-current": state.mobileView === view ? "page" : undefined,
+    });
+    b.addEventListener("click", () => {
+      state.mobileView = view;
+      render();
+    });
+    return b;
+  };
+  return el("nav", { class: "mobile-nav no-print", "aria-label": "Primary navigation" }, [
+    mkBtn("Extract", "extract"),
+    mkBtn("Recipe", "recipe"),
+    mkBtn(`Library (${state.recipes.length})`, "library"),
+  ]);
+}
+
+function renderSettingsDialog(): void {
+  if (!settingsDialog) return;
+  const cacheStats = getCachedMediaStats();
+  const s = state.settings;
+
+  const closeBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Close" });
+  closeBtn.addEventListener("click", () => settingsDialog?.close());
+
+  // 1. Appearance (Theme + Accent)
+  const themeSelect = el("select", { id: "s-theme" }, [
+    el("option", { value: "system", text: "System Default" }),
+    el("option", { value: "light", text: "Light" }),
+    el("option", { value: "dark", text: "Dark" }),
+    el("option", { value: "kitchen", text: "High-Contrast / Kitchen Mode" }),
+  ]);
+  themeSelect.value = s.theme_mode;
+  themeSelect.addEventListener("change", () => {
+    state.settings.theme_mode = themeSelect.value as ThemeMode;
+    saveSettings(state.settings);
+    applyTheme(state.settings.theme_mode, state.settings.accent_preset);
+  });
+
+  const accentRow = el("div", { class: "swatch-row" });
+  const accents: Array<{ id: AccentPreset; label: string }> = [
+    { id: "terracotta", label: "Terracotta" },
+    { id: "sage", label: "Sage" },
+    { id: "cobalt", label: "Cobalt" },
+    { id: "plum", label: "Plum" },
+  ];
+  for (const a of accents) {
+    const sw = el("button", {
+      type: "button",
+      class: "swatch",
+      text: a.label,
+      "aria-pressed": String(s.accent_preset === a.id),
+    });
+    sw.addEventListener("click", () => {
+      state.settings.accent_preset = a.id;
+      saveSettings(state.settings);
+      applyTheme(state.settings.theme_mode, state.settings.accent_preset);
+      renderSettingsDialog();
+    });
+    accentRow.append(sw);
+  }
+
+  // 2. Advanced / BYOK LLM Provider
+  const modeOpen = el("input", {
+    type: "radio",
+    name: "provider_mode",
+    value: "open_default",
+    checked: s.provider_mode === "open_default",
+  });
+  const modeByok = el("input", {
+    type: "radio",
+    name: "provider_mode",
+    value: "gemini_byok",
+    checked: s.provider_mode === "gemini_byok",
+  });
+
+  const keyInput = el("input", {
+    type: "password",
+    id: "s-gemini-key",
+    placeholder: state.hasKey
+      ? `Saved (${state.keyPreview}) — enter new key to replace`
+      : "Paste your Gemini API key",
+    autocomplete: "new-password",
+  });
+
+  const modelSelect = el(
+    "select",
+    { id: "s-gemini-model", disabled: !state.hasKey },
+    GEMINI_MODELS.map((m) => el("option", { value: m.id, text: m.label }))
+  );
+  modelSelect.value = s.gemini_model;
+
+  const testResult = el("p", { class: "muted", role: "status" });
+
+  const saveKeyBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Save to Secure Vault" });
+  saveKeyBtn.addEventListener("click", async () => {
+    const val = keyInput.value.trim();
+    if (!val) return;
+    await setGeminiApiKey(val);
+    await refreshKeyState();
+    modelSelect.disabled = !state.hasKey;
+    testResult.textContent = `Key saved in ${getSecureStorageBackendLabel()}.`;
+    keyInput.value = "";
+    renderSettingsDialog();
+  });
+
+  const testBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Test Key / Ping" });
+  testBtn.addEventListener("click", async () => {
+    testResult.textContent = "Testing connection…";
+    if (keyInput.value.trim()) {
+      await setGeminiApiKey(keyInput.value.trim());
+      await refreshKeyState();
+    }
+    const { provider } = await resolveLLMProvider(state.settings);
+    const res = await provider.testConnection();
+    state.keyValidated = res.ok && provider.id === "gemini_byok";
+    testResult.textContent = `${res.ok ? "OK" : "Error"}: ${res.message}`;
+  });
+
+  const clearKeyBtn = el("button", {
+    type: "button",
+    class: "btn btn-danger btn-sm",
+    text: "Clear Key",
+    hidden: !state.hasKey,
+  });
+  clearKeyBtn.addEventListener("click", async () => {
+    await clearGeminiApiKey();
+    await refreshKeyState();
+    state.settings.provider_mode = "open_default";
+    saveSettings(state.settings);
+    renderSettingsDialog();
+    render();
+  });
+
+  const openEndpointInput = el("input", {
+    type: "url",
+    placeholder: "http://192.168.1.x:11434 (optional Ollama / Open endpoint)",
+    value: s.open_endpoint_url,
+  });
+  const backendInput = el("input", {
+    type: "url",
+    placeholder: "http://10.0.2.2:8765 (optional desktop Companion Backend)",
+    value: s.companion_backend_url,
+  });
+
+  // 3. Storage Policy
+  const spAuto = el("input", {
+    type: "radio",
+    name: "storage_policy",
+    value: "auto_delete",
+    checked: s.storage_policy === "auto_delete",
+  });
+  const spKeep = el("input", {
+    type: "radio",
+    name: "storage_policy",
+    value: "keep_local",
+    checked: s.storage_policy === "keep_local",
+  });
+
+  const clearCacheBtn = el("button", {
+    type: "button",
+    class: "btn btn-secondary btn-sm",
+    text: `Clear Cached Media (${cacheStats.formatted})`,
+  });
+  clearCacheBtn.addEventListener("click", async () => {
+    const res = await clearAllCachedMedia();
+    testResult.textContent = `Cleared ${res.removed} cached item(s).`;
+    renderSettingsDialog();
+  });
+
+  const saveSettingsBtn = el("button", { type: "button", class: "btn btn-primary", text: "Save Settings" });
+  saveSettingsBtn.addEventListener("click", () => {
+    state.settings.provider_mode = modeByok.checked ? "gemini_byok" : "open_default";
+    state.settings.gemini_model = modelSelect.value;
+    state.settings.open_endpoint_url = openEndpointInput.value.trim();
+    state.settings.companion_backend_url = backendInput.value.trim();
+    state.settings.storage_policy = (spKeep.checked ? "keep_local" : "auto_delete") as StoragePolicy;
+    saveSettings(state.settings);
+    settingsDialog?.close();
+    render();
+  });
+
+  const body = el("div", { class: "dialog-body" }, [
+    el("fieldset", { class: "fieldset" }, [
+      el("legend", { text: "Appearance & Kitchen Mode" }),
+      el("div", { class: "field" }, [
+        el("label", { for: "s-theme", text: "Theme" }),
+        themeSelect,
+      ]),
+      el("div", { class: "field" }, [
+        el("label", { text: "Accent preset" }),
+        accentRow,
+      ]),
+    ]),
+    el("fieldset", { class: "fieldset" }, [
+      el("legend", { text: "Advanced / BYOK LLM Provider" }),
+      el("label", { class: "radio-card" }, [
+        modeOpen,
+        el("span", {}, [
+          el("strong", { text: "Open / Default LLM (No API Key Required)" }),
+          el("p", { class: "muted", text: "Uses your optional free/open endpoint or built-in local draft parser." }),
+        ]),
+      ]),
+      el("label", { class: "radio-card" }, [
+        modeByok,
+        el("span", {}, [
+          el("strong", { text: "Gemini API (Bring Your Own Key)" }),
+          el("p", { class: "muted", text: `Stored securely in: ${getSecureStorageBackendLabel()}.` }),
+        ]),
+      ]),
+      el("div", { class: "field" }, [
+        el("label", { for: "s-gemini-key", text: "Your Gemini API Key (never stored in localStorage)" }),
+        keyInput,
+        el("div", { class: "row-wrap" }, [saveKeyBtn, testBtn, clearKeyBtn]),
+        testResult,
+      ]),
+      el("div", { class: "field" }, [
+        el("label", { for: "s-gemini-model", text: "Gemini model tier (unlocked with valid key)" }),
+        modelSelect,
+      ]),
+      el("div", { class: "field" }, [
+        el("label", { text: "Optional Open / Ollama endpoint URL" }),
+        openEndpointInput,
+      ]),
+      el("div", { class: "field" }, [
+        el("label", { text: "Optional Companion Backend URL (for yt-dlp streaming)" }),
+        backendInput,
+      ]),
+    ]),
+    el("fieldset", { class: "fieldset" }, [
+      el("legend", { text: "Storage Policy (Streaming-First)" }),
+      el("label", { class: "radio-card" }, [
+        spAuto,
+        el("span", {}, [
+          el("strong", { text: "Auto-Delete After Processing (Default)" }),
+          el("p", { class: "muted", text: "Temporary media is wiped in a finally block after recipe extraction." }),
+        ]),
+      ]),
+      el("label", { class: "radio-card" }, [
+        spKeep,
+        el("span", {}, [
+          el("strong", { text: "Keep Local Copy" }),
+          el("p", { class: "muted", text: "Retains cached media metadata on device until cleared." }),
+        ]),
+      ]),
+      clearCacheBtn,
+    ]),
+    el("p", {
+      class: "muted",
+      text: `Build variant: ${BUILD_VARIANT} · URL scheme: ${URL_SCHEME}://share?url=... · $0.99 paid app (no ads, no paywalled core features).`,
+    }),
+    saveSettingsBtn,
+  ]);
+
+  settingsDialog.replaceChildren(
+    el("div", { class: "dialog-head" }, [el("h2", { text: "Settings & BYOK" }), closeBtn]),
+    body
+  );
+}
+
+function render(): void {
+  if (!settingsDialog) {
+    settingsDialog = document.createElement("dialog");
+    settingsDialog.setAttribute("aria-label", "Settings and BYOK");
+  }
+  const shell = el("div", { class: "shell" }, [
+    buildTopBar(),
+    el("div", { class: "body-layout" }, [buildSidebar(), buildMainPane()]),
+    buildMobileNav(),
+    settingsDialog,
+  ]);
+  root.replaceChildren(shell);
+}
+
+async function boot(): Promise<void> {
+  applyTheme(state.settings.theme_mode, state.settings.accent_preset);
+  await refreshKeyState();
+
+  // Handle shared URL via custom URL scheme (`tiktokrecipe://share?url=...`)
+  const queryUrl = new URLSearchParams(window.location.search).get("url");
+  if (queryUrl) handleIncomingSharedUrl(queryUrl);
+
+  // Native Share Intent / iOS App Group handoff listener
+  const nativeShared = await consumePendingNativeSharedUrl();
+  if (nativeShared) handleIncomingSharedUrl(nativeShared);
+
+  if (Capacitor.isNativePlatform()) {
+    CapApp.addListener("appUrlOpen", (event) => {
+      try {
+        const parsed = new URL(event.url);
+        const shared = parsed.searchParams.get("url") || event.url;
+        handleIncomingSharedUrl(shared);
+      } catch {
+        handleIncomingSharedUrl(event.url);
+      }
+    });
+  }
+
+  render();
+  // Soft clipboard auto-detect prompt on launch
+  checkClipboardForTikTokUrl();
+}
+
+boot();
