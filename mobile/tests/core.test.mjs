@@ -131,7 +131,11 @@ test("Android app integrates LiteRT-LM one-tap downloadable Gemma 4 E2B", () => 
   assert.match(pluginKt, /@CapacitorPlugin\(name = "LocalGemma"\)/);
   assert.match(pluginKt, /gemma-4-E2B-it\.litertlm/);
   assert.match(pluginKt, /Range/);
+  assert.match(pluginKt, /audioBackend = Backend\.CPU\(\)/);
+  assert.match(pluginKt, /fun transcribeTikTok/);
+  assert.match(pluginKt, /MediaExtractor/);
   assert.match(providerTs, /registerPlugin<NativeLocalGemmaPlugin>\("LocalGemma"\)/);
+  assert.match(providerTs, /transcribeTikTok/);
   assert.match(factoryTs, /local_gemma/);
 });
 

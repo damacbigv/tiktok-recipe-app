@@ -69,7 +69,58 @@ public class TikTokExtractorPlugin extends Plugin {
         String coverUrl = "";
     }
 
+    static class DownloadedTikTok {
+        final File videoFile;
+        final String videoId;
+        final String canonicalUrl;
+        final String title;
+        final String uploader;
+        final int durationSeconds;
+        final String thumbnailDataUrl;
+
+        DownloadedTikTok(
+            File videoFile,
+            String videoId,
+            String canonicalUrl,
+            String title,
+            String uploader,
+            int durationSeconds,
+            String thumbnailDataUrl
+        ) {
+            this.videoFile = videoFile;
+            this.videoId = videoId;
+            this.canonicalUrl = canonicalUrl;
+            this.title = title;
+            this.uploader = uploader;
+            this.durationSeconds = durationSeconds;
+            this.thumbnailDataUrl = thumbnailDataUrl;
+        }
+    }
+
+    static DownloadedTikTok fetchForLocalProcessing(android.content.Context context, String url) throws Exception {
+        CookieManager cm = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
+        ResolvedTikTok info = resolvePageStatic(url.trim(), cm);
+        if (info.playAddr == null || info.playAddr.isEmpty()) {
+            throw new Exception("Could not extract playable video stream from TikTok page.");
+        }
+        File tempVideo = downloadToTempCacheStatic(context, info.playAddr, info.videoId, cm);
+        String thumbDataUrl = fetchThumbnailDataUrlStatic(info.coverUrl, cm);
+        return new DownloadedTikTok(
+            tempVideo,
+            info.videoId,
+            info.canonicalUrl,
+            info.title,
+            info.uploader,
+            info.durationSeconds,
+            thumbDataUrl
+        );
+    }
+
     private ResolvedTikTok resolvePage(String startUrl, CookieManager cookieManager) throws Exception {
+        return resolvePageStatic(startUrl, cookieManager);
+    }
+
+    private static ResolvedTikTok resolvePageStatic(String startUrl, CookieManager cookieManager) throws Exception {
         CookieHandler prev = CookieHandler.getDefault();
         CookieHandler.setDefault(cookieManager);
         try {
@@ -94,7 +145,7 @@ public class TikTokExtractorPlugin extends Plugin {
                 break;
             }
             if (conn == null) throw new Exception("Could not open TikTok URL.");
-            String html = readStreamToString(conn.getInputStream());
+            String html = readStreamToStringStatic(conn.getInputStream());
             conn.disconnect();
 
             ResolvedTikTok info = new ResolvedTikTok();
@@ -142,9 +193,13 @@ public class TikTokExtractorPlugin extends Plugin {
     }
 
     private File downloadToTempCache(String mediaUrl, String videoId, CookieManager cookieManager) throws Exception {
+        return downloadToTempCacheStatic(getContext(), mediaUrl, videoId, cookieManager);
+    }
+
+    private static File downloadToTempCacheStatic(android.content.Context context, String mediaUrl, String videoId, CookieManager cookieManager) throws Exception {
         CookieHandler prev = CookieHandler.getDefault();
         CookieHandler.setDefault(cookieManager);
-        File tempDir = new File(getContext().getCacheDir(), "trs_temp_media");
+        File tempDir = new File(context.getCacheDir(), "trs_temp_media");
         if (!tempDir.exists()) tempDir.mkdirs();
         File outFile = new File(tempDir, (videoId.isEmpty() ? "video" : videoId) + "-" + System.currentTimeMillis() + ".mp4");
         HttpURLConnection conn = null;
@@ -361,6 +416,10 @@ public class TikTokExtractorPlugin extends Plugin {
     }
 
     private String readStreamToString(InputStream stream) throws Exception {
+        return readStreamToStringStatic(stream);
+    }
+
+    private static String readStreamToStringStatic(InputStream stream) throws Exception {
         if (stream == null) return "";
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8));
              ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
@@ -400,6 +459,10 @@ public class TikTokExtractorPlugin extends Plugin {
     }
 
     private String fetchThumbnailDataUrl(String coverUrl, CookieManager cookieManager) {
+        return fetchThumbnailDataUrlStatic(coverUrl, cookieManager);
+    }
+
+    private static String fetchThumbnailDataUrlStatic(String coverUrl, CookieManager cookieManager) {
         if (coverUrl == null || coverUrl.trim().isEmpty()) return "";
         CookieHandler prev = CookieHandler.getDefault();
         CookieHandler.setDefault(cookieManager);

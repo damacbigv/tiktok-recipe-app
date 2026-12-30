@@ -23,6 +23,7 @@ export interface LocalGemmaStatus {
   percent: number;
   freeBytes: number;
   backend: string;
+  supportsAudio?: boolean;
   message: string;
 }
 
@@ -34,11 +35,30 @@ export interface LocalGemmaProgressEvent {
   message: string;
 }
 
+export interface LocalGemmaTranscribeProgressEvent {
+  percent: number;
+  message: string;
+}
+
 interface NativeLocalGemmaPlugin {
   getStatus(): Promise<LocalGemmaStatus>;
   downloadModel(): Promise<LocalGemmaStatus>;
   cancelDownload(): Promise<LocalGemmaStatus>;
   deleteModel(): Promise<LocalGemmaStatus>;
+  transcribeTikTok(options: {
+    url: string;
+    storagePolicy: string;
+  }): Promise<{
+    transcript: string;
+    modelName: string;
+    backend: string;
+    videoId?: string;
+    canonicalUrl?: string;
+    title?: string;
+    uploader?: string;
+    durationSeconds?: number;
+    thumbnailDataUrl?: string;
+  }>;
   generateContent(options: {
     prompt: string;
     systemInstruction?: string;
@@ -53,6 +73,10 @@ interface NativeLocalGemmaPlugin {
   addListener(
     eventName: "downloadProgress",
     listenerFunc: (event: LocalGemmaProgressEvent) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "transcribeProgress",
+    listenerFunc: (event: LocalGemmaTranscribeProgressEvent) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -83,6 +107,7 @@ export async function getLocalGemmaStatus(): Promise<LocalGemmaStatus> {
       percent: 0,
       freeBytes: 0,
       backend: "",
+      supportsAudio: true,
       message: "On-device Gemma AI is available in the Android app.",
     };
   }
@@ -100,6 +125,7 @@ export async function getLocalGemmaStatus(): Promise<LocalGemmaStatus> {
       percent: 0,
       freeBytes: 0,
       backend: "",
+      supportsAudio: true,
       message: err instanceof Error ? err.message : String(err),
     };
   }
@@ -155,8 +181,9 @@ function toStringList(val: unknown): string[] {
 }
 
 /**
- * Fully offline, zero-API-key on-device Gemma 4 E2B provider backed by LiteRT-LM.
- * Works on ARM64 Android devices (including Pixel 8 Pro) with no AICore allowlist.
+ * Fully on-device, zero-API-key Gemma 4 E2B provider backed by LiteRT-LM.
+ * Handles BOTH automatic TikTok audio transcription (via MediaCodec + Gemma 4 audio encoder)
+ * AND structured recipe extraction on ARM64 Android devices including Pixel 8 Pro.
  */
 export class LocalGemmaProvider implements LLMProvider {
   readonly id = "local_gemma" as const;
@@ -196,7 +223,7 @@ export class LocalGemmaProvider implements LLMProvider {
         ok: true,
         provider: this.label,
         model: res.modelName || status.modelName,
-        message: `All set! ${res.modelName || "Gemma AI"} is working offline on your phone.`,
+        message: `All set! ${res.modelName || "Gemma AI"} is ready to transcribe videos & extract recipes on your phone.`,
       };
     } catch (err) {
       return {
@@ -208,21 +235,63 @@ export class LocalGemmaProvider implements LLMProvider {
     }
   }
 
-  async transcribe(_sourceUrl: string, options: TranscribeOptions): Promise<TranscriptionResult> {
-    const caption = (options.captionHint || "").trim();
-    if (caption) {
+  async transcribe(sourceUrl: string, options: TranscribeOptions): Promise<TranscriptionResult> {
+    if (!isLocalGemmaPlatformSupported()) {
+      const caption = (options.captionHint || "").trim();
+      if (caption) {
+        return {
+          transcript: caption,
+          segments: parseTranscriptSegments(caption),
+          modelUsed: "captions-fallback",
+          inputTokens: 0,
+          outputTokens: 0,
+          isLocalFree: true,
+        };
+      }
+      throw new Error("On-device Gemma transcription is only available in the Android app.");
+    }
+
+    const status = await getLocalGemmaStatus();
+    if (status.state !== "ready") {
+      throw new Error("Tap 'Download Gemma AI' first to finish the one-time setup.");
+    }
+
+    let handle: PluginListenerHandle | null = null;
+    try {
+      if (options.onProgress) {
+        handle = await NativeLocalGemma.addListener("transcribeProgress", (evt) => {
+          options.onProgress?.(evt.percent, evt.message);
+        });
+      }
+      options.onProgress?.(16, "Fetching TikTok video…");
+      const nativeRes = await NativeLocalGemma.transcribeTikTok({
+        url: sourceUrl,
+        storagePolicy: options.storagePolicy || "auto_delete",
+      });
+      if (!nativeRes?.transcript) {
+        throw new Error("No spoken words were detected in this video.");
+      }
       return {
-        transcript: caption,
-        segments: parseTranscriptSegments(caption),
-        modelUsed: "captions-fallback",
+        transcript: nativeRes.transcript,
+        segments: parseTranscriptSegments(nativeRes.transcript),
+        modelUsed: `gemma-4-e2b-audio (${nativeRes.backend || "on-device"})`,
         inputTokens: 0,
         outputTokens: 0,
         isLocalFree: true,
-      };
+        metadata: {
+          videoId: nativeRes.videoId,
+          canonicalUrl: nativeRes.canonicalUrl,
+          title: nativeRes.title,
+          uploader: nativeRes.uploader,
+          durationSeconds: nativeRes.durationSeconds,
+          thumbnailDataUrl: nativeRes.thumbnailDataUrl,
+        },
+      } as TranscriptionResult & { metadata?: Record<string, unknown> };
+    } finally {
+      if (handle) {
+        await handle.remove().catch(() => undefined);
+      }
     }
-    throw new Error(
-      "Paste a recipe transcript below to extract it offline with Gemma AI. For automatic video transcription from TikTok links, add a free Google Gemini key in Settings."
-    );
   }
 
   async extractRecipe(transcript: string, options?: ExtractOptions): Promise<ExtractionResult> {
@@ -255,7 +324,7 @@ export class LocalGemmaProvider implements LLMProvider {
       `Transcript:\n${body}`,
     ].filter(Boolean);
 
-    options?.onProgress?.(68, "Creating your recipe offline on this phone…");
+    options?.onProgress?.(78, "Creating your recipe offline on this phone…");
     const res = await NativeLocalGemma.generateContent({
       systemInstruction: SYSTEM_INSTRUCTION,
       prompt: promptParts.join("\n\n"),

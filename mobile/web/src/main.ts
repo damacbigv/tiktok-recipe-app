@@ -385,8 +385,8 @@ async function startOneTapGemmaDownload(): Promise<void> {
     });
     state.localGemmaStatus = finalStatus;
     if (finalStatus.state === "ready") {
-      state.localGemmaNote = "All set! Gemma AI is now ready to organize recipes offline.";
-      state.statusMessage = "On-device Gemma AI is ready — paste a transcript anytime!";
+      state.localGemmaNote = "All set! Gemma AI can now transcribe TikTok videos and extract recipes right on your phone.";
+      state.statusMessage = "On-device Gemma AI is ready — share or paste any TikTok link!";
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -531,7 +531,7 @@ function buildLocalGemmaCard(context: "home" | "settings"): HTMLElement {
       ]),
       el("p", {
         class: "gemma-copy",
-        text: `${sizeLabel} stored on your phone. Paste any recipe transcript to organize it privately — no internet needed.`,
+        text: `${sizeLabel} stored on your phone. Share or paste any TikTok link to transcribe the audio & extract the recipe privately on-device.`,
       }),
       state.localGemmaNote ? el("p", { class: "gemma-meta", role: "status", text: state.localGemmaNote }) : null,
       (useBtn || testBtnLocal || removeBtn)
@@ -581,7 +581,7 @@ function buildLocalGemmaCard(context: "home" | "settings"): HTMLElement {
         ? st?.message || "Something interrupted setup. Tap Try Again when you're on Wi-Fi."
         : isPaused
           ? `Paused at ${pct}% (${formatBytesFriendly(st?.partBytes || 0)} saved). Tap below to pick up right where you left off.`
-          : "Turn pasted recipe transcripts into clean ingredients and steps right on your phone — no account, no API key, no cloud.",
+          : "Transcribe TikTok videos and turn them into clean recipes right on your phone — no account, no API key, no cloud AI.",
     }),
     el("div", { class: "gemma-actions" }, [dlBtn, altLink]),
     el("p", {
@@ -893,11 +893,12 @@ function openSettingsModal(): void {
 }
 
 function buildTopBar(): HTMLElement {
-  const hasFullAutoTranscribe =
-    (state.settings.provider_mode === "gemini_byok" && state.hasKey) ||
-    Boolean(state.settings.companion_backend_url.trim());
   const isLocalGemma = state.settings.provider_mode === "local_gemma";
   const gemmaState = state.localGemmaStatus?.state;
+  const hasFullAutoTranscribe =
+    (state.settings.provider_mode === "gemini_byok" && state.hasKey) ||
+    (isLocalGemma && gemmaState === "ready") ||
+    Boolean(state.settings.companion_backend_url.trim());
   const isGeminiNano = state.settings.provider_mode === "gemini_nano";
   const nanoReady = state.geminiNanoStatus?.status === "available";
   const hasOpenAI = state.settings.provider_mode === "openai_byok" && state.hasOpenAIKey;
@@ -908,19 +909,19 @@ function buildTopBar(): HTMLElement {
         class: "pill pill-ok",
         text: state.settings.companion_backend_url.trim()
           ? "Companion Backend"
-          : `Gemini · ${state.settings.gemini_model}`,
+          : isLocalGemma
+            ? "On-Device AI · Ready"
+            : `Gemini · ${state.settings.gemini_model}`,
       })
     : isLocalGemma
       ? el("button", {
           type: "button",
-          class: gemmaState === "ready" ? "pill pill-ok" : "pill pill-warn",
+          class: "pill pill-warn",
           "data-gemma-pill": gemmaState === "downloading" ? "" : undefined,
           text:
-            gemmaState === "ready"
-              ? "On-Device AI · Ready"
-              : gemmaState === "downloading"
-                ? `Setting up AI… ${state.localGemmaStatus?.percent || 0}%`
-                : "Set Up On-Device AI",
+            gemmaState === "downloading"
+              ? `Setting up AI… ${state.localGemmaStatus?.percent || 0}%`
+              : "Set Up On-Device AI",
         })
     : isGeminiNano
       ? el("button", {
@@ -1065,11 +1066,12 @@ function renderLibraryItems(container: HTMLElement): void {
 function buildMainPane(): HTMLElement {
   const main = el("main", { class: "main-pane" });
 
-  const hasFullAutoTranscribe =
-    (state.settings.provider_mode === "gemini_byok" && state.hasKey) ||
-    Boolean(state.settings.companion_backend_url.trim());
   const isLocalGemma = state.settings.provider_mode === "local_gemma";
   const localGemmaReady = state.localGemmaStatus?.state === "ready";
+  const hasFullAutoTranscribe =
+    (state.settings.provider_mode === "gemini_byok" && state.hasKey) ||
+    (isLocalGemma && localGemmaReady) ||
+    Boolean(state.settings.companion_backend_url.trim());
   const isGeminiNano = state.settings.provider_mode === "gemini_nano";
   const hasOpenAI = state.settings.provider_mode === "openai_byok" && state.hasOpenAIKey;
 
@@ -1198,11 +1200,11 @@ function buildMainPane(): HTMLElement {
       el("span", {
         class: "muted",
         text: hasFullAutoTranscribe
-          ? "Share directly from TikTok or paste a link to transcribe & extract automatically."
+          ? isLocalGemma
+            ? "Share directly from TikTok or paste a link — Gemma AI transcribes & extracts privately on your phone."
+            : "Share directly from TikTok or paste a link to transcribe & extract automatically."
           : isLocalGemma
-            ? localGemmaReady
-              ? "Private & offline — paste a recipe transcript below to organize it right on your phone."
-              : "Tap Download Gemma AI above to turn on private offline recipe extraction."
+            ? "Tap Download Gemma AI above to turn on automatic private recipe extraction."
             : isGeminiNano
               ? "On-device Gemini Nano (AICore): paste a transcript below to extract locally with zero cloud tokens."
               : hasOpenAI
@@ -1937,7 +1939,7 @@ function renderSettingsDialog(): void {
               el("strong", { text: "On-Device Gemma AI (Recommended · Offline & Private)" }),
               el("p", {
                 class: "muted",
-                text: "One-tap 2.3 GB download. Organizes pasted recipe transcripts right on your phone with zero accounts or cloud calls.",
+                text: "One-tap 2.3 GB download. Automatically transcribes TikTok video audio and extracts recipes right on your phone — zero accounts or cloud AI.",
               }),
             ]),
           ])
