@@ -27,13 +27,16 @@ DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 CookieMode = Literal["none", "browser", "cookies_file"]
 TranscriptionProvider = Literal["gemini", "whisper_local"]
-RecipeProvider = Literal["gemini", "ollama", "basic_local"]
+RecipeProvider = Literal["gemini", "openai", "ollama", "basic_local"]
 ALLOWED_WHISPER_MODELS = ("tiny", "base", "small", "medium")
+DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 
 
 class AppConfig(BaseModel):
     gemini_api_key: str = ""
     gemini_model: str = DEFAULT_GEMINI_MODEL
+    openai_api_key: str = ""
+    openai_model: str = DEFAULT_OPENAI_MODEL
     transcript_prompt: str = DEFAULT_TRANSCRIPT_PROMPT
     transcription_provider: TranscriptionProvider = "gemini"
     recipe_provider: RecipeProvider = "gemini"
@@ -55,6 +58,10 @@ class PublicSettings(BaseModel):
     gemini_api_key_source: str  # "settings", "env", or "none"
     gemini_api_key_preview: str
     gemini_model: str
+    has_openai_api_key: bool
+    openai_api_key_source: str  # "settings", "env", or "none"
+    openai_api_key_preview: str
+    openai_model: str
     transcript_prompt: str
     transcription_provider: TranscriptionProvider
     recipe_provider: RecipeProvider
@@ -78,6 +85,9 @@ class SettingsUpdate(BaseModel):
     gemini_api_key: str | None = None
     clear_gemini_api_key: bool = False
     gemini_model: str | None = Field(default=None, min_length=1, max_length=100)
+    openai_api_key: str | None = None
+    clear_openai_api_key: bool = False
+    openai_model: str | None = Field(default=None, min_length=1, max_length=100)
     transcript_prompt: str | None = Field(default=None, min_length=1, max_length=2000)
     transcription_provider: TranscriptionProvider | None = None
     recipe_provider: RecipeProvider | None = None
@@ -161,6 +171,17 @@ def get_effective_gemini_key(cfg: AppConfig | None = None) -> tuple[str, str]:
     return "", "none"
 
 
+def get_effective_openai_key(cfg: AppConfig | None = None) -> tuple[str, str]:
+    """Return (api_key, source) where source is 'settings', 'env', or 'none'."""
+    current = cfg or load_config()
+    if current.openai_api_key.strip():
+        return current.openai_api_key.strip(), "settings"
+    env_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if env_key:
+        return env_key, "env"
+    return "", "none"
+
+
 def mask_key(key: str) -> str:
     if not key:
         return ""
@@ -191,6 +212,14 @@ def update_settings(payload: SettingsUpdate) -> AppConfig:
 
     if payload.gemini_model is not None:
         cfg.gemini_model = payload.gemini_model.strip() or DEFAULT_GEMINI_MODEL
+
+    if payload.clear_openai_api_key:
+        cfg.openai_api_key = ""
+    elif payload.openai_api_key is not None and payload.openai_api_key.strip():
+        cfg.openai_api_key = payload.openai_api_key.strip()
+
+    if payload.openai_model is not None:
+        cfg.openai_model = payload.openai_model.strip() or DEFAULT_OPENAI_MODEL
 
     if payload.transcript_prompt is not None:
         cfg.transcript_prompt = payload.transcript_prompt.strip() or DEFAULT_TRANSCRIPT_PROMPT
@@ -253,11 +282,16 @@ def update_settings(payload: SettingsUpdate) -> AppConfig:
 
 def to_public_settings(cfg: AppConfig, yt_dlp_available: bool, ffmpeg_available: bool) -> PublicSettings:
     key, source = get_effective_gemini_key(cfg)
+    oai_key, oai_source = get_effective_openai_key(cfg)
     return PublicSettings(
         has_gemini_api_key=bool(key),
         gemini_api_key_source=source,
         gemini_api_key_preview=mask_key(key),
         gemini_model=cfg.gemini_model,
+        has_openai_api_key=bool(oai_key),
+        openai_api_key_source=oai_source,
+        openai_api_key_preview=mask_key(oai_key),
+        openai_model=cfg.openai_model,
         transcript_prompt=cfg.transcript_prompt,
         transcription_provider=cfg.transcription_provider,
         recipe_provider=cfg.recipe_provider,

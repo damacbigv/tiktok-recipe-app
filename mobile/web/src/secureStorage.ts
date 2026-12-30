@@ -11,6 +11,7 @@ interface SecureVaultPlugin {
 const NativeVault = registerPlugin<SecureVaultPlugin>("SecureVault");
 
 export const GEMINI_KEY_SLOT = "gemini_byok_api_key";
+export const OPENAI_KEY_SLOT = "openai_byok_api_key";
 
 // Web-only in-memory session storage (never writes API keys to localStorage / plaintext prefs!)
 const webSessionMemory = new Map<string, string>();
@@ -68,6 +69,42 @@ export async function clearGeminiApiKey(): Promise<void> {
     await NativeVault.deleteSecret({ key: GEMINI_KEY_SLOT });
   } else {
     webSessionMemory.delete(GEMINI_KEY_SLOT);
+  }
+}
+
+export async function getOpenAIApiKey(): Promise<{ key: string; source: "vault" | "devKey" | "none" }> {
+  try {
+    if (Capacitor.isNativePlatform()) {
+      const res = await NativeVault.getSecret({ key: OPENAI_KEY_SLOT });
+      if (res?.value && res.value.trim()) return { key: res.value.trim(), source: "vault" };
+    } else {
+      const mem = webSessionMemory.get(OPENAI_KEY_SLOT);
+      if (mem && mem.trim()) return { key: mem.trim(), source: "vault" };
+    }
+  } catch {
+    // ignore
+  }
+  return { key: "", source: "none" };
+}
+
+export async function setOpenAIApiKey(value: string): Promise<void> {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    await clearOpenAIApiKey();
+    return;
+  }
+  if (Capacitor.isNativePlatform()) {
+    await NativeVault.setSecret({ key: OPENAI_KEY_SLOT, value: trimmed });
+  } else {
+    webSessionMemory.set(OPENAI_KEY_SLOT, trimmed);
+  }
+}
+
+export async function clearOpenAIApiKey(): Promise<void> {
+  if (Capacitor.isNativePlatform()) {
+    await NativeVault.deleteSecret({ key: OPENAI_KEY_SLOT });
+  } else {
+    webSessionMemory.delete(OPENAI_KEY_SLOT);
   }
 }
 

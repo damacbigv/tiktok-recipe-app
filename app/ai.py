@@ -9,8 +9,16 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-from app.config import AppConfig, DEFAULT_TRANSCRIPT_PROMPT, get_effective_gemini_key
+from app.config import (
+    AppConfig,
+    DEFAULT_TRANSCRIPT_PROMPT,
+    get_effective_gemini_key,
+    get_effective_openai_key,
+)
 from app.models import ExtractedRecipe
+import json
+import urllib.error
+import urllib.request
 
 FALLBACK_MODELS = [
     "gemini-3.5-flash-lite",
@@ -271,3 +279,96 @@ def extract_recipe_from_transcript(
         transcript, cfg, caption_context=caption_context
     )
     return recipe
+
+
+def test_openai_connection(cfg: AppConfig) -> dict:
+    """Verify the configured OpenAI (ChatGPT API) key and model respond cleanly."""
+    api_key, _source = get_effective_openai_key(cfg)
+    if not api_key:
+        raise RuntimeError("No OpenAI API key configured. Open Settings to add your key (or set OPENAI_API_KEY in .env).")
+
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/chat/completions",
+        data=json.dumps(
+            {
+                "model": cfg.openai_model,
+                "messages": [{"role": "user", "content": "Reply with OK."}],
+                "temperature": 0.0,
+            }
+        ).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:400]
+        raise RuntimeError(f"OpenAI returned HTTP {exc.code}: {body}") from exc
+    reply = str(data.get("choices", [{}])[0].get("message", {}).get("content", "")).strip()
+    return {"ok": True, "model": cfg.openai_model, "reply": reply[:80]}
+
+
+def extract_recipe_with_openai_usage(
+    transcript: str,
+    cfg: AppConfig,
+    *,
+    caption_context: str = "",
+) -> tuple[ExtractedRecipe, int, int]:
+    """Extract structured recipe JSON from transcript using OpenAI (ChatGPT API key)."""
+    api_key, _source = get_effective_openai_key(cfg)
+    if not api_key:
+        raise RuntimeError("No OpenAI API key configured. Open Settings to add your key.")
+    cleaned = transcript.strip()
+    if not cleaned:
+        raise ValueError("Transcript is empty. Cannot extract recipe.")
+
+    system_prompt = (
+        "You are an expert culinary editor. Read the verbatim transcript and return ONLY valid JSON "
+        "with keys: title, description, servings, prep_time, cook_time, total_time, "
+        "ingredients ([{item, quantity, unit, notes, group}]), equipment ([]), "
+        "steps ([{step_number, title, instruction, duration, timestamp}]), tips ([]), tags ([]), "
+        "missing_or_assumed_details ([]). Ground everything strictly in the transcript."
+    )
+    user_content = f"### Verbatim Transcript\n{cleaned}"
+    if cfg.include_caption_context and caption_context.strip():
+        user_content += f"\n\n### Optional Video Caption Context\n{caption_context.strip()}"
+
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/chat/completions",
+        data=json.dumps(
+            {
+                "model": cfg.openai_model,
+                "temperature": 0.2,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+            }
+        ).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:400]
+        raise RuntimeError(f"OpenAI returned HTTP {exc.code}: {body}") from exc
+
+    raw = str(data.get("choices", [{}])[0].get("message", {}).get("content", "")).strip()
+    if not raw:
+        raise RuntimeError("OpenAI returned an empty recipe response.")
+    usage = data.get("usage") or {}
+    return (
+        ExtractedRecipe.model_validate_json(raw),
+        int(usage.get("prompt_tokens", 0) or 0),
+        int(usage.get("completion_tokens", 0) or 0),
+    )

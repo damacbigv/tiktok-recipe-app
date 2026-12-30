@@ -1,7 +1,8 @@
-import { getGeminiApiKey } from "../secureStorage";
+import { getGeminiApiKey, getOpenAIApiKey } from "../secureStorage";
 import type { MobileSettings } from "../types";
 import { GeminiBYOKProvider } from "./GeminiBYOKProvider";
 import type { LLMProvider } from "./LLMProvider";
+import { OpenAIProvider } from "./OpenAIProvider";
 import { OpenDefaultProvider } from "./OpenDefaultProvider";
 
 export async function resolveLLMProvider(settings: MobileSettings): Promise<{
@@ -18,8 +19,18 @@ export async function resolveLLMProvider(settings: MobileSettings): Promise<{
     }
   }
 
+  if (settings.provider_mode === "openai_byok") {
+    const { key, source } = await getOpenAIApiKey();
+    if (key) {
+      return {
+        provider: new OpenAIProvider(key, settings.openai_model),
+        keySource: source,
+      };
+    }
+  }
+
   return {
-    provider: new OpenDefaultProvider(settings.open_endpoint_url, settings.open_endpoint_model),
+    provider: new OpenDefaultProvider(),
     keySource: "none",
   };
 }

@@ -269,10 +269,57 @@
         <div class="field">
           <label for="recipe-provider">Recipe extraction engine</label>
           <select id="recipe-provider" name="recipe_provider">
-            <option value="gemini">Gemini API (fast, best quality — ~1k text tokens)</option>
-            <option value="ollama">Local Ollama LLM (free, no API key, 0 cloud tokens — slower)</option>
-            <option value="basic_local">Basic Local Parser (instant, free, no install — draft quality)</option>
+            <option value="gemini">Google Gemini API (recommended — free tier key available)</option>
+            <option value="openai">OpenAI / ChatGPT API (bring your own API key)</option>
+            <option value="ollama">Local Ollama LLM (free, offline — slower)</option>
+            <option value="basic_local">Basic Local Parser (instant, no key — draft quality)</option>
           </select>
+        </div>
+
+        <p class="hint">
+          Consumer Google and ChatGPT logins cannot directly power free-tier API calls inside third-party apps.
+          Use your personal API key below (stored privately in <code>data/config.json</code>, 0600 permissions, gitignored).
+        </p>
+
+        <div id="openai-provider-fields" class="provider-group" hidden>
+          <div class="field">
+            <div class="label-row">
+              <label for="openai-api-key">OpenAI (ChatGPT) API key</label>
+              <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer" class="link-btn">Get OpenAI Key ↗</a>
+            </div>
+            <div class="secret-input-row">
+              <input
+                type="password"
+                id="openai-api-key"
+                name="openai_api_key"
+                autocomplete="new-password"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                placeholder="Paste sk-… key from OpenAI Platform"
+                aria-describedby="openai-key-help"
+              >
+              <button type="button" id="clear-openai-key-btn" class="btn btn-secondary btn-sm" hidden>
+                Clear
+              </button>
+            </div>
+            <span id="openai-key-help" class="hint">Stored locally in <code>data/config.json</code> (gitignored).</span>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="openai-model">OpenAI model</label>
+              <input type="text" id="openai-model" name="openai_model" list="openai-model-options" autocorrect="off" autocapitalize="none" spellcheck="false">
+              <datalist id="openai-model-options">
+                <option value="gpt-4o-mini"></option>
+                <option value="gpt-4.1-mini"></option>
+                <option value="gpt-4o"></option>
+              </datalist>
+            </div>
+            <div class="field field-align-end">
+              <button type="button" id="test-openai-btn" class="btn btn-secondary">Test OpenAI Connection</button>
+            </div>
+          </div>
+          <p id="openai-test-result" class="hint" role="status"></p>
         </div>
 
         <div id="whisper-local-fields" class="cookie-file-fields" hidden>
@@ -308,7 +355,10 @@
 
         <div id="gemini-provider-fields" class="provider-group">
           <div class="field">
-            <label for="gemini-api-key">Gemini API key</label>
+            <div class="label-row">
+              <label for="gemini-api-key">Gemini API key</label>
+              <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="link-btn">Get Free Gemini Key ↗</a>
+            </div>
             <div class="secret-input-row">
               <input
                 type="password"

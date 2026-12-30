@@ -68,11 +68,13 @@ test("iOS Share Extension scaffold defines App Group and URL scheme handoff", ()
   assert.match(ent, /group\.com\.damacbigv\.tiktokrecipestudio/);
 });
 
-test("OpenDefaultProvider uses keyless LLM7.io models and explicit 429 quota error", () => {
-  const src = fs.readFileSync("web/src/llm/OpenDefaultProvider.ts", "utf8");
-  assert.match(src, /https:\/\/api\.llm7\.io\/v1/);
-  assert.match(src, /gemma4:31b/);
-  assert.match(src, /gpt-oss:20b/);
-  assert.match(src, /res\.status === 429/);
-  assert.match(src, /token limit reached/i);
+test("Mobile app contains zero LLM7 references and supports Gemini + OpenAI BYOK", () => {
+  const openSrc = fs.readFileSync("web/src/llm/OpenDefaultProvider.ts", "utf8");
+  const mainSrc = fs.readFileSync("web/src/main.ts", "utf8");
+  const openaiSrc = fs.readFileSync("web/src/llm/OpenAIProvider.ts", "utf8");
+  assert.doesNotMatch(openSrc, /llm7/i);
+  assert.doesNotMatch(mainSrc, /llm7/i);
+  assert.match(mainSrc, /aistudio\.google\.com\/apikey/);
+  assert.match(mainSrc, /platform\.openai\.com\/api-keys/);
+  assert.match(openaiSrc, /api\.openai\.com\/v1/);
 });

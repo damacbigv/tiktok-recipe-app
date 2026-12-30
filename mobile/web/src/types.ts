@@ -3,7 +3,7 @@ export type BuildVariant = "devKey" | "releaseClean" | "storeArtifacts";
 export type ThemeMode = "system" | "light" | "dark" | "kitchen";
 export type AccentPreset = "terracotta" | "sage" | "cobalt" | "plum";
 
-export type ProviderMode = "open_default" | "gemini_byok";
+export type ProviderMode = "open_default" | "gemini_byok" | "openai_byok";
 export type StoragePolicy = "auto_delete" | "keep_local";
 
 export interface Ingredient {
@@ -79,8 +79,7 @@ export interface MobileSettings {
   accent_preset: AccentPreset;
   provider_mode: ProviderMode;
   gemini_model: string;
-  open_endpoint_url: string;
-  open_endpoint_model: string;
+  openai_model: string;
   companion_backend_url: string;
   transcript_prompt: string;
   storage_policy: StoragePolicy;

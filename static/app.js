@@ -25,6 +25,7 @@ const state = {
   searchQuery: "",
   activePollTimer: null,
   clearGeminiKey: false,
+  clearOpenAIKey: false,
   clearUploadedCookies: false,
 };
 
@@ -92,6 +93,13 @@ const el = {
   ollamaStatusText: document.getElementById("ollama-status-text"),
   refreshLocalAiBtn: document.getElementById("refresh-local-ai-btn"),
   geminiProviderFields: document.getElementById("gemini-provider-fields"),
+  openaiProviderFields: document.getElementById("openai-provider-fields"),
+  openaiApiKey: document.getElementById("openai-api-key"),
+  clearOpenAIKeyBtn: document.getElementById("clear-openai-key-btn"),
+  openaiKeyHelp: document.getElementById("openai-key-help"),
+  openaiModel: document.getElementById("openai-model"),
+  testOpenAIBtn: document.getElementById("test-openai-btn"),
+  openaiTestResult: document.getElementById("openai-test-result"),
   geminiApiKey: document.getElementById("gemini-api-key"),
   toggleKeyBtn: document.getElementById("toggle-key-btn"),
   clearKeyBtn: document.getElementById("clear-key-btn"),
@@ -298,6 +306,7 @@ function updateProviderVisibility() {
   const rp = el.recipeProvider.value;
   const needsGemini = tr === "gemini" || rp === "gemini";
   el.geminiProviderFields.hidden = !needsGemini;
+  el.openaiProviderFields.hidden = rp !== "openai";
   el.whisperLocalFields.hidden = tr !== "whisper_local";
   el.ollamaLocalFields.hidden = rp !== "ollama";
 }
@@ -331,7 +340,19 @@ async function refreshLocalAiStatus() {
 function populateSettingsUI(settings) {
   state.settings = settings;
   state.clearGeminiKey = false;
+  state.clearOpenAIKey = false;
   state.clearUploadedCookies = false;
+
+  if (settings.has_openai_api_key) {
+    const oaiSrc = settings.openai_api_key_source === "env" ? "environment (.env)" : "local Settings";
+    el.openaiKeyHelp.textContent = `OpenAI key configured via ${oaiSrc} (${settings.openai_api_key_preview}). Enter a new key to replace it.`;
+    el.clearOpenAIKeyBtn.hidden = settings.openai_api_key_source !== "settings";
+  } else {
+    el.openaiKeyHelp.textContent = "No OpenAI API key saved yet (stored locally in gitignored data/config.json).";
+    el.clearOpenAIKeyBtn.hidden = true;
+  }
+  el.openaiApiKey.value = "";
+  el.openaiModel.value = settings.openai_model || "gpt-4o-mini";
 
   const usesGemini =
     (settings.transcription_provider || "gemini") === "gemini" ||
@@ -1096,6 +1117,23 @@ el.clearKeyBtn.addEventListener("click", () => {
   el.clearKeyBtn.hidden = true;
 });
 
+el.clearOpenAIKeyBtn.addEventListener("click", () => {
+  state.clearOpenAIKey = true;
+  el.openaiApiKey.value = "";
+  el.openaiKeyHelp.textContent = "OpenAI API key will be cleared when you click Save Settings.";
+  el.clearOpenAIKeyBtn.hidden = true;
+});
+
+el.testOpenAIBtn.addEventListener("click", async () => {
+  el.openaiTestResult.textContent = "Testing OpenAI connection…";
+  try {
+    const res = await apiFetch("/api/settings/test-openai", { method: "POST" });
+    el.openaiTestResult.textContent = `Connected to ${res.model} (reply: "${res.reply}").`;
+  } catch (err) {
+    el.openaiTestResult.textContent = `Error: ${err.message}`;
+  }
+});
+
 el.clearCookiesBtn.addEventListener("click", () => {
   state.clearUploadedCookies = true;
   el.uploadedCookiesStatus.textContent = "Saved cookies file will be removed when you click Save Settings.";
@@ -1126,6 +1164,7 @@ el.settingsForm.addEventListener("submit", async (e) => {
     ollama_base_url: el.ollamaBaseUrl.value.trim(),
     ollama_model: el.ollamaModel.value.trim(),
     gemini_model: el.geminiModel.value.trim(),
+    openai_model: el.openaiModel.value.trim(),
     transcript_prompt: el.transcriptPrompt.value.trim(),
     include_caption_context: el.includeCaptionContext.checked,
     tiktok_cookie_mode: modeChecked ? modeChecked.value : "none",
@@ -1135,9 +1174,11 @@ el.settingsForm.addEventListener("submit", async (e) => {
     auto_transcribe: el.autoTranscribe.checked,
     save_audio_copy: el.saveAudioCopy.checked,
     clear_gemini_api_key: state.clearGeminiKey,
+    clear_openai_api_key: state.clearOpenAIKey,
     clear_uploaded_cookies: state.clearUploadedCookies,
   };
   if (el.geminiApiKey.value.trim()) payload.gemini_api_key = el.geminiApiKey.value.trim();
+  if (el.openaiApiKey.value.trim()) payload.openai_api_key = el.openaiApiKey.value.trim();
   if (el.tiktokCookiesContent.value.trim()) {
     payload.tiktok_cookies_content = el.tiktokCookiesContent.value.trim();
   }

@@ -13,7 +13,9 @@ from pydantic import BaseModel, Field
 
 from app.ai import (
     extract_recipe_from_transcript_usage,
+    extract_recipe_with_openai_usage,
     test_gemini_connection,
+    test_openai_connection,
     transcribe_video_with_gemini_usage,
 )
 from app.config import (
@@ -121,6 +123,11 @@ def _run_transcription(video_path: Path, cfg, on_status) -> tuple[str, int, int,
 
 def _run_recipe_extraction(transcript: str, cfg, *, caption_context: str = "", title_hint: str = "") -> tuple:
     """Run configured recipe extraction engine and return (recipe, in_tokens, out_tokens, model_label)."""
+    if cfg.recipe_provider == "openai":
+        recipe, in_tok, out_tok = extract_recipe_with_openai_usage(
+            transcript, cfg, caption_context=caption_context
+        )
+        return recipe, in_tok, out_tok, f"openai:{cfg.openai_model}"
     if cfg.recipe_provider == "ollama":
         recipe = extract_recipe_with_ollama(transcript, cfg, caption_context=caption_context)
         return recipe, 0, 0, f"ollama:{cfg.ollama_model}"
@@ -428,6 +435,15 @@ def post_test_gemini():
     cfg = load_config()
     try:
         return test_gemini_connection(cfg)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/test-openai")
+def post_test_openai():
+    cfg = load_config()
+    try:
+        return test_openai_connection(cfg)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -153,6 +153,7 @@ import {
   BUILD_VARIANT,
   DEFAULT_TRANSCRIPT_PROMPT,
   GEMINI_MODELS,
+  OPENAI_MODELS,
   URL_SCHEME,
 } from "./config";
 import { resolveLLMProvider } from "./llm/providerFactory";
@@ -164,11 +165,14 @@ import {
 } from "./mediaCache";
 import {
   clearGeminiApiKey,
+  clearOpenAIApiKey,
   consumePendingNativeSharedUrl,
   getGeminiApiKey,
+  getOpenAIApiKey,
   getSecureStorageBackendLabel,
   maskApiKey,
   setGeminiApiKey,
+  setOpenAIApiKey,
 } from "./secureStorage";
 import {
   applyTheme,
@@ -205,6 +209,8 @@ interface AppState {
   hasKey: boolean;
   keySource: "vault" | "devKey" | "none";
   keyPreview: string;
+  hasOpenAIKey: boolean;
+  openaiKeyPreview: string;
   keyValidated: boolean;
   statusMessage: string;
   statusProgress: number;
@@ -225,6 +231,8 @@ const state: AppState = {
   hasKey: false,
   keySource: "none",
   keyPreview: "",
+  hasOpenAIKey: false,
+  openaiKeyPreview: "",
   keyValidated: false,
   statusMessage: "",
   statusProgress: 0,
@@ -275,6 +283,9 @@ async function refreshKeyState(): Promise<void> {
   state.hasKey = Boolean(key);
   state.keySource = source;
   state.keyPreview = maskApiKey(key);
+  const oai = await getOpenAIApiKey();
+  state.hasOpenAIKey = Boolean(oai.key);
+  state.openaiKeyPreview = maskApiKey(oai.key);
   if (!key) state.keyValidated = false;
 }
 
@@ -583,6 +594,7 @@ function buildTopBar(): HTMLElement {
   const hasFullAutoTranscribe =
     (state.settings.provider_mode === "gemini_byok" && state.hasKey) ||
     Boolean(state.settings.companion_backend_url.trim());
+  const hasOpenAI = state.settings.provider_mode === "openai_byok" && state.hasOpenAIKey;
 
   const providerPill = hasFullAutoTranscribe
     ? el("button", {
@@ -590,13 +602,19 @@ function buildTopBar(): HTMLElement {
         class: "pill pill-ok",
         text: state.settings.companion_backend_url.trim()
           ? "Companion Backend"
-          : `BYOK · ${state.settings.gemini_model}`,
+          : `Gemini · ${state.settings.gemini_model}`,
       })
-    : el("button", {
-        type: "button",
-        class: "pill",
-        text: "Free Mode · LLM7.io",
-      });
+    : hasOpenAI
+      ? el("button", {
+          type: "button",
+          class: "pill pill-ok",
+          text: `OpenAI · ${state.settings.openai_model}`,
+        })
+      : el("button", {
+          type: "button",
+          class: "pill pill-warn",
+          text: "Connect AI Key",
+        });
   providerPill.addEventListener("click", openSettingsModal);
 
   const settingsBtn = el("button", {
@@ -724,6 +742,7 @@ function buildMainPane(): HTMLElement {
   const hasFullAutoTranscribe =
     (state.settings.provider_mode === "gemini_byok" && state.hasKey) ||
     Boolean(state.settings.companion_backend_url.trim());
+  const hasOpenAI = state.settings.provider_mode === "openai_byok" && state.hasOpenAIKey;
 
   // Pending Share Sheet Guard Banner (capability-aware!)
   if (state.pendingShareUrl) {
@@ -747,7 +766,7 @@ function buildMainPane(): HTMLElement {
         ])
       );
     } else {
-      const addKeyBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Add Gemini Key" });
+      const addKeyBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Connect AI Key" });
       addKeyBtn.addEventListener("click", openSettingsModal);
 
       main.append(
@@ -757,7 +776,9 @@ function buildMainPane(): HTMLElement {
             el("span", { text: state.pendingShareUrl }),
             el("p", {
               class: "muted",
-              text: "Paste a transcript below to extract this recipe for free with LLM7.io — or add a Gemini API key in Settings to unlock automatic video transcription.",
+              text: hasOpenAI
+                ? "Paste a transcript below to extract this recipe with OpenAI — or connect a free Google Gemini API key in Settings for automatic video transcription."
+                : "Connect a free Google Gemini API key in Settings to automatically transcribe & extract this video, or paste a transcript below.",
             }),
           ]),
           el("div", { class: "row-wrap" }, [addKeyBtn, cancelBtn]),
@@ -829,24 +850,25 @@ function buildMainPane(): HTMLElement {
         class: "muted",
         text: hasFullAutoTranscribe
           ? "Share directly from TikTok or paste a link to transcribe & extract automatically."
-          : "Paste a transcript below for free LLM7.io extraction, or add a Gemini key for auto-transcription.",
+          : hasOpenAI
+            ? "OpenAI mode: paste a transcript below to extract, or connect Gemini for auto-transcription."
+            : "Connect a free Google Gemini key or OpenAI key in Settings to unlock AI extraction.",
       }),
     ]),
     form,
   ]);
 
-  // Capability-driven free mode workflow: show transcript-paste input right on the main screen (never a dead-end error!)
   if (!hasFullAutoTranscribe) {
     const quickTrArea = el("textarea", {
       rows: 4,
       placeholder: "Paste a recipe transcript here (optional timestamps like [00:12] …)",
-      "aria-label": "Paste recipe transcript for free extraction",
+      "aria-label": "Paste recipe transcript",
     });
     const freeExtractBtn = el("button", {
       type: "button",
       class: "btn btn-primary btn-sm",
       disabled: state.statusBusy,
-      text: "Extract Recipe (Free LLM7.io)",
+      text: hasOpenAI ? "Extract Recipe with OpenAI" : "Organize Transcript Locally",
     });
     freeExtractBtn.addEventListener("click", () => {
       const targetUrl = urlInput.value.trim() || state.pendingShareUrl || "https://www.tiktok.com/";
@@ -855,19 +877,21 @@ function buildMainPane(): HTMLElement {
     const unlockBtn = el("button", {
       type: "button",
       class: "btn btn-secondary btn-sm",
-      text: "Unlock Auto-Transcription (Settings)",
+      text: "Open AI Setup (Settings)",
     });
     unlockBtn.addEventListener("click", openSettingsModal);
 
     urlCard.append(
       el("div", { class: "banner banner-info" }, [
         el("span", {
-          text: "Free Mode extracts ingredients & steps from a transcript using LLM7.io (gemma4:31b / gpt-oss:20b — no API key needed). Add a Gemini API key in Settings to unlock automatic TikTok video transcription.",
+          text: hasOpenAI
+            ? "OpenAI extracts ingredients & steps from transcripts. Add a free Google Gemini API key in Settings for automatic TikTok video transcription."
+            : "Add a free Google Gemini API key (full video transcription + recipe) or an OpenAI API key (transcript → recipe) in Settings.",
         }),
         unlockBtn,
       ]),
       el("div", { class: "field" }, [
-        el("label", { text: "Transcript (paste to extract free)" }),
+        el("label", { text: "Transcript" }),
         quickTrArea,
         freeExtractBtn,
       ])
@@ -936,7 +960,7 @@ function buildMainPane(): HTMLElement {
         el("h2", { class: "recipe-title", text: "Ready to cook — no account or API key required" }),
         el("p", {
           class: "muted",
-          text: "Works out of the box in Open/Default mode with zero ads and zero subscriptions beyond the $0.99 purchase. Optionally open Settings → Advanced / BYOK to store your own Gemini API key in OS secure storage (Android Keystore / iOS Keychain) or connect a companion desktop backend.",
+          text: "No ads, no subscriptions beyond the $0.99 purchase. Open Settings to connect your own free Google Gemini API key (recommended — automatic TikTok video transcription) or OpenAI / ChatGPT API key (transcript → recipe), stored encrypted in Android Keystore / iOS Keychain.",
         }),
       ])
     );
@@ -1236,86 +1260,151 @@ function renderSettingsDialog(): void {
     accentRow.append(sw);
   }
 
-  // 2. Advanced / BYOK LLM Provider
-  const modeOpen = el("input", {
-    type: "radio",
-    name: "provider_mode",
-    value: "open_default",
-    checked: s.provider_mode === "open_default",
-  });
-  const modeByok = el("input", {
+  // 2. AI Provider Setup (Google Gemini Free Tier Key or OpenAI / ChatGPT API Key)
+  const modeGemini = el("input", {
     type: "radio",
     name: "provider_mode",
     value: "gemini_byok",
     checked: s.provider_mode === "gemini_byok",
   });
+  const modeOpenAI = el("input", {
+    type: "radio",
+    name: "provider_mode",
+    value: "openai_byok",
+    checked: s.provider_mode === "openai_byok",
+  });
+  const modeNone = el("input", {
+    type: "radio",
+    name: "provider_mode",
+    value: "open_default",
+    checked: s.provider_mode === "open_default",
+  });
 
-  const keyInput = el("input", {
+  const geminiKeyInput = el("input", {
     type: "password",
     id: "s-gemini-key",
     placeholder: state.hasKey
       ? `Saved (${state.keyPreview}) — enter new key to replace`
-      : "Paste your Gemini API key",
+      : "Paste free Gemini API key from Google AI Studio",
     autocomplete: "new-password",
   });
-
-  const modelSelect = el(
+  const geminiModelSelect = el(
     "select",
     { id: "s-gemini-model", disabled: !state.hasKey },
     GEMINI_MODELS.map((m) => el("option", { value: m.id, text: m.label }))
   );
-  modelSelect.value = s.gemini_model;
+  geminiModelSelect.value = s.gemini_model;
+
+  const openaiKeyInput = el("input", {
+    type: "password",
+    id: "s-openai-key",
+    placeholder: state.hasOpenAIKey
+      ? `Saved (${state.openaiKeyPreview}) — enter new key to replace`
+      : "Paste OpenAI API key (sk-…)",
+    autocomplete: "new-password",
+  });
+  const openaiModelSelect = el(
+    "select",
+    { id: "s-openai-model", disabled: !state.hasOpenAIKey },
+    OPENAI_MODELS.map((m) => el("option", { value: m.id, text: m.label }))
+  );
+  openaiModelSelect.value = s.openai_model;
 
   const testResult = el("p", { class: "muted", role: "status" });
 
-  const saveKeyBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Save to Secure Vault" });
-  saveKeyBtn.addEventListener("click", async () => {
-    const val = keyInput.value.trim();
+  const getGeminiBtn = el("a", {
+    class: "btn btn-secondary btn-sm",
+    href: "https://aistudio.google.com/apikey",
+    target: "_blank",
+    rel: "noopener noreferrer",
+    text: "Get Free Gemini Key ↗",
+  });
+  const saveGeminiBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Save Gemini Key" });
+  saveGeminiBtn.addEventListener("click", async () => {
+    const val = geminiKeyInput.value.trim();
     if (!val) return;
     await setGeminiApiKey(val);
+    state.settings.provider_mode = "gemini_byok";
+    saveSettings(state.settings);
     await refreshKeyState();
-    modelSelect.disabled = !state.hasKey;
-    testResult.textContent = `Key saved in ${getSecureStorageBackendLabel()}.`;
-    keyInput.value = "";
+    testResult.textContent = `Gemini key saved in ${getSecureStorageBackendLabel()}.`;
+    geminiKeyInput.value = "";
     renderSettingsDialog();
   });
-
-  const testBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Test Key / Ping" });
-  testBtn.addEventListener("click", async () => {
-    testResult.textContent = "Testing connection…";
-    if (keyInput.value.trim()) {
-      await setGeminiApiKey(keyInput.value.trim());
-      await refreshKeyState();
-    }
-    const { provider } = await resolveLLMProvider(state.settings);
-    const res = await provider.testConnection();
-    state.keyValidated = res.ok && provider.id === "gemini_byok";
-    testResult.textContent = `${res.ok ? "OK" : "Error"}: ${res.message}`;
-  });
-
-  const clearKeyBtn = el("button", {
+  const clearGeminiBtn = el("button", {
     type: "button",
     class: "btn btn-danger btn-sm",
-    text: "Clear Key",
+    text: "Clear Gemini Key",
     hidden: !state.hasKey,
   });
-  clearKeyBtn.addEventListener("click", async () => {
+  clearGeminiBtn.addEventListener("click", async () => {
     await clearGeminiApiKey();
     await refreshKeyState();
-    state.settings.provider_mode = "open_default";
-    saveSettings(state.settings);
+    if (state.settings.provider_mode === "gemini_byok") {
+      state.settings.provider_mode = state.hasOpenAIKey ? "openai_byok" : "open_default";
+      saveSettings(state.settings);
+    }
     renderSettingsDialog();
     render();
   });
 
-  const openEndpointInput = el("input", {
-    type: "url",
-    placeholder: "https://api.llm7.io/v1 (default free, no key) or local Ollama URL",
-    value: s.open_endpoint_url,
+  const getOpenAIBtn = el("a", {
+    class: "btn btn-secondary btn-sm",
+    href: "https://platform.openai.com/api-keys",
+    target: "_blank",
+    rel: "noopener noreferrer",
+    text: "Get OpenAI Key ↗",
   });
+  const saveOpenAIBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Save OpenAI Key" });
+  saveOpenAIBtn.addEventListener("click", async () => {
+    const val = openaiKeyInput.value.trim();
+    if (!val) return;
+    await setOpenAIApiKey(val);
+    state.settings.provider_mode = "openai_byok";
+    saveSettings(state.settings);
+    await refreshKeyState();
+    testResult.textContent = `OpenAI key saved in ${getSecureStorageBackendLabel()}.`;
+    openaiKeyInput.value = "";
+    renderSettingsDialog();
+  });
+  const clearOpenAIBtn = el("button", {
+    type: "button",
+    class: "btn btn-danger btn-sm",
+    text: "Clear OpenAI Key",
+    hidden: !state.hasOpenAIKey,
+  });
+  clearOpenAIBtn.addEventListener("click", async () => {
+    await clearOpenAIApiKey();
+    await refreshKeyState();
+    if (state.settings.provider_mode === "openai_byok") {
+      state.settings.provider_mode = state.hasKey ? "gemini_byok" : "open_default";
+      saveSettings(state.settings);
+    }
+    renderSettingsDialog();
+    render();
+  });
+
+  const testBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Test Active Provider" });
+  testBtn.addEventListener("click", async () => {
+    testResult.textContent = "Testing connection…";
+    if (geminiKeyInput.value.trim()) {
+      await setGeminiApiKey(geminiKeyInput.value.trim());
+      state.settings.provider_mode = "gemini_byok";
+      await refreshKeyState();
+    } else if (openaiKeyInput.value.trim()) {
+      await setOpenAIApiKey(openaiKeyInput.value.trim());
+      state.settings.provider_mode = "openai_byok";
+      await refreshKeyState();
+    }
+    const { provider } = await resolveLLMProvider(state.settings);
+    const res = await provider.testConnection();
+    state.keyValidated = res.ok;
+    testResult.textContent = `${res.ok ? "OK" : "Error"}: ${res.message}`;
+  });
+
   const backendInput = el("input", {
     type: "url",
-    placeholder: "http://10.0.2.2:8765 (optional desktop Companion Backend)",
+    placeholder: "http://192.168.1.x:8765 (optional desktop Companion Backend)",
     value: s.companion_backend_url,
   });
 
@@ -1346,9 +1435,13 @@ function renderSettingsDialog(): void {
 
   const saveSettingsBtn = el("button", { type: "button", class: "btn btn-primary", text: "Save Settings" });
   saveSettingsBtn.addEventListener("click", () => {
-    state.settings.provider_mode = modeByok.checked ? "gemini_byok" : "open_default";
-    state.settings.gemini_model = modelSelect.value;
-    state.settings.open_endpoint_url = openEndpointInput.value.trim();
+    state.settings.provider_mode = modeGemini.checked
+      ? "gemini_byok"
+      : modeOpenAI.checked
+        ? "openai_byok"
+        : "open_default";
+    state.settings.gemini_model = geminiModelSelect.value;
+    state.settings.openai_model = openaiModelSelect.value;
     state.settings.companion_backend_url = backendInput.value.trim();
     state.settings.storage_policy = (spKeep.checked ? "keep_local" : "auto_delete") as StoragePolicy;
     saveSettings(state.settings);
@@ -1369,40 +1462,65 @@ function renderSettingsDialog(): void {
       ]),
     ]),
     el("fieldset", { class: "fieldset" }, [
-      el("legend", { text: "Advanced / BYOK LLM Provider" }),
+      el("legend", { text: "AI Account & API Keys" }),
+      el("p", {
+        class: "muted",
+        text: "Consumer Google/ChatGPT logins cannot directly power free-tier API calls in third-party apps. Grab your personal API key in one tap below — keys are stored encrypted in " +
+          getSecureStorageBackendLabel() +
+          ".",
+      }),
       el("label", { class: "radio-card" }, [
-        modeOpen,
+        modeGemini,
         el("span", {}, [
-          el("strong", { text: "Free Mode — LLM7.io (No API Key Required)" }),
+          el("strong", { text: "Google Gemini (Recommended · Free Tier Available)" }),
           el("p", {
             class: "muted",
-            text: "Extracts recipes from transcripts via free gemma4:31b / gpt-oss:20b / mistral-Nemo. Errors clearly when free token allowance is reached.",
+            text: "Full automatic TikTok video transcription + recipe extraction using your free Google AI Studio key.",
           }),
         ]),
       ]),
       el("label", { class: "radio-card" }, [
-        modeByok,
+        modeOpenAI,
         el("span", {}, [
-          el("strong", { text: "Gemini API (Bring Your Own Key)" }),
-          el("p", { class: "muted", text: `Stored securely in: ${getSecureStorageBackendLabel()}.` }),
+          el("strong", { text: "OpenAI / ChatGPT (API Key)" }),
+          el("p", {
+            class: "muted",
+            text: "Extracts structured recipes from pasted transcripts using your OpenAI API key.",
+          }),
+        ]),
+      ]),
+      el("label", { class: "radio-card" }, [
+        modeNone,
+        el("span", {}, [
+          el("strong", { text: "No Key Yet (On-Device Draft Only)" }),
+          el("p", {
+            class: "muted",
+            text: "Save TikTok links and organize pasted transcripts locally with zero external API calls.",
+          }),
         ]),
       ]),
       el("div", { class: "field" }, [
-        el("label", { for: "s-gemini-key", text: "Your Gemini API Key (never stored in localStorage)" }),
-        keyInput,
-        el("div", { class: "row-wrap" }, [saveKeyBtn, testBtn, clearKeyBtn]),
-        testResult,
+        el("label", { for: "s-gemini-key", text: "Google Gemini API Key" }),
+        geminiKeyInput,
+        el("div", { class: "row-wrap" }, [getGeminiBtn, saveGeminiBtn, clearGeminiBtn]),
       ]),
       el("div", { class: "field" }, [
-        el("label", { for: "s-gemini-model", text: "Gemini model tier (unlocked with valid key)" }),
-        modelSelect,
+        el("label", { for: "s-gemini-model", text: "Gemini model tier" }),
+        geminiModelSelect,
       ]),
       el("div", { class: "field" }, [
-        el("label", { text: "Optional Open / Ollama endpoint URL" }),
-        openEndpointInput,
+        el("label", { for: "s-openai-key", text: "OpenAI (ChatGPT) API Key" }),
+        openaiKeyInput,
+        el("div", { class: "row-wrap" }, [getOpenAIBtn, saveOpenAIBtn, clearOpenAIBtn]),
       ]),
       el("div", { class: "field" }, [
-        el("label", { text: "Optional Companion Backend URL (for yt-dlp streaming)" }),
+        el("label", { for: "s-openai-model", text: "OpenAI model tier" }),
+        openaiModelSelect,
+      ]),
+      el("div", { class: "row-wrap" }, [testBtn]),
+      testResult,
+      el("div", { class: "field" }, [
+        el("label", { text: "Optional Companion Backend URL (for desktop yt-dlp)" }),
         backendInput,
       ]),
     ]),
