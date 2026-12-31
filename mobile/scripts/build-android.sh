@@ -58,15 +58,15 @@ echo "=== 4/5 Building Android artifacts (API 36) ==="
 mkdir -p "$ROOT/artifacts"
 cd "$ROOT/android"
 
-# QA / local devKey debug APK
-./gradlew assembleDevKeyDebug --no-daemon
+# QA / local devKey debug APK (embedded LiteRT-LM for direct sideloading)
+./gradlew assembleDevKeyDebug -PembedLocalGemma=true --no-daemon
 cp app/build/outputs/apk/devKey/debug/app-devKey-debug.apk "$ROOT/artifacts/app-devkey-debug.apk"
 
-# Clean QA APK (releaseClean debug-installable)
-./gradlew assembleReleaseCleanDebug --no-daemon
+# Clean QA APK (releaseClean debug-installable, embedded LiteRT-LM for direct sideloading)
+./gradlew assembleReleaseCleanDebug -PembedLocalGemma=true --no-daemon
 cp app/build/outputs/apk/releaseClean/debug/app-releaseClean-debug.apk "$ROOT/artifacts/app-debug-or-qa.apk"
 
-# Signed Store AAB (storeArtifactsRelease, API 36, R8 minified)
+# Signed Store AAB (storeArtifactsRelease, API 36, R8 minified, Play On-Demand :local_gemma)
 ./gradlew bundleStoreArtifactsRelease --no-daemon
 cp app/build/outputs/bundle/storeArtifactsRelease/app-storeArtifacts-release.aab "$ROOT/artifacts/android-release.aab"
 

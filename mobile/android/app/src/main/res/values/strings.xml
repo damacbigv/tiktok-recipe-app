@@ -4,4 +4,5 @@
     <string name="title_activity_main">TikTok Recipe Studio</string>
     <string name="package_name">com.damacbigv.tiktokrecipestudio</string>
     <string name="custom_url_scheme">com.damacbigv.tiktokrecipestudio</string>
+    <string name="title_local_gemma">On-Device Gemma AI</string>
 </resources>

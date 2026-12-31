@@ -7,6 +7,8 @@ if (keystorePropsFile.exists()) {
     keystoreProps.load(new FileInputStream(keystorePropsFile))
 }
 
+def embedLocalGemma = providers.gradleProperty('embedLocalGemma').getOrElse('false').toBoolean()
+
 android {
     namespace = "com.damacbigv.tiktokrecipestudio"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -15,8 +17,8 @@ android {
         applicationId "com.damacbigv.tiktokrecipestudio"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 9
-        versionName "1.0.8"
+        versionCode 10
+        versionName "1.0.9"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
@@ -72,6 +74,26 @@ android {
     kotlinOptions {
         jvmTarget = '21'
     }
+
+    if (embedLocalGemma) {
+        // Embedded sideload APK mode: compile the single-source LiteRT engine directly into :app
+        sourceSets {
+            main {
+                java.srcDirs += '../local_gemma/src/main/java'
+            }
+        }
+    } else {
+        // Default Google Play mode: keep base AAB small by isolating LiteRT-LM on demand
+        dynamicFeatures = [':local_gemma']
+    }
+}
+
+if (embedLocalGemma) {
+    androidComponents {
+        onVariants(selector().all()) { variant ->
+            variant.sources.manifests.addStaticManifestFile('src/embedded/AndroidManifest.xml')
+        }
+    }
 }
 
 // Guard: Explicitly block `devKey` from any release APK/AAB packaging
@@ -95,8 +117,15 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    // Align AndroidX lifecycle/savedstate with on-demand :local_gemma (litert-api:2.5.0)
+    // to avoid bundletool META-INF conflicts and runtime mismatches after SplitCompat install.
+    implementation "androidx.lifecycle:lifecycle-runtime:2.10.0"
+    implementation "androidx.savedstate:savedstate:1.4.0"
     implementation "com.google.mlkit:genai-prompt:1.0.0"
-    implementation "com.google.ai.edge.litertlm:litertlm-android:0.21.0"
+    implementation "com.google.android.play:feature-delivery:2.1.0"
+    if (embedLocalGemma) {
+        implementation "com.google.ai.edge.litertlm:litertlm-android:0.21.0"
+    }
     implementation "com.google.guava:guava:33.3.1-android"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"

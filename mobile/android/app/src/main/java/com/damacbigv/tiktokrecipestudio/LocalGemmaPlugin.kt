@@ -10,14 +10,14 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
-import com.google.ai.edge.litertlm.Backend
-import com.google.ai.edge.litertlm.Content
-import com.google.ai.edge.litertlm.Contents
-import com.google.ai.edge.litertlm.ConversationConfig
-import com.google.ai.edge.litertlm.Engine
-import com.google.ai.edge.litertlm.EngineConfig
-import com.google.ai.edge.litertlm.SamplerConfig
-import com.google.ai.edge.litertlm.ThinkingConfig
+import com.google.android.play.core.splitcompat.SplitCompat
+import com.google.android.play.core.splitinstall.SplitInstallException
+import com.google.android.play.core.splitinstall.SplitInstallManager
+import com.google.android.play.core.splitinstall.SplitInstallManagerFactory
+import com.google.android.play.core.splitinstall.SplitInstallRequest
+import com.google.android.play.core.splitinstall.SplitInstallStateUpdatedListener
+import com.google.android.play.core.splitinstall.model.SplitInstallErrorCode
+import com.google.android.play.core.splitinstall.model.SplitInstallSessionStatus
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -26,26 +26,30 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
 
 /**
- * Native Capacitor plugin for one-tap downloadable, fully offline on-device Gemma 4 E2B
- * powered by Google AI Edge LiteRT-LM (com.google.ai.edge.litertlm:litertlm-android).
- *
- * Supports BOTH:
- *  - Automatic on-device TikTok audio transcription (MediaExtractor/MediaCodec -> 16 kHz mono WAV chunks -> Gemma 4 audio encoder)
- *  - Structured recipe JSON extraction from transcripts
- *
- * Works on ARM64 Android devices including Pixel 8 Pro with no AICore restriction,
- * no Hugging Face login, no API key, and no cloud AI calls after the one-time download.
+ * Lightweight Capacitor plugin in the base `:app` module that coordinates:
+ *  1. On-demand installation of the `:local_gemma` Google Play Dynamic Feature Module
+ *     (which holds the LiteRT-LM native `.so` runtime so the base APK stays ~6 MB).
+ *  2. One-tap resumable download of the ungated `gemma-4-E2B-it.litertlm` model (~2.3 GB).
+ *  3. On-device TikTok audio decoding (MediaExtractor/MediaCodec -> 16 kHz mono WAV chunks)
+ *     and reflective delegation into `LiteRtLocalGemmaEngine`.
  */
 @CapacitorPlugin(name = "LocalGemma")
 class LocalGemmaPlugin : Plugin() {
     companion object {
         private const val TAG = "LocalGemmaPlugin"
+        private const val FEATURE_MODULE_NAME = "local_gemma"
+        private const val RUNTIME_IMPL_CLASS =
+            "com.damacbigv.tiktokrecipestudio.localgemma.LiteRtLocalGemmaEngine"
+
         private const val EVENT_PROGRESS = "downloadProgress"
         private const val EVENT_TRANSCRIBE_PROGRESS = "transcribeProgress"
         private const val MODELS_DIR = "local_models"
@@ -58,6 +62,7 @@ class LocalGemmaPlugin : Plugin() {
         private const val MIN_FREE_BUFFER_BYTES = 250L * 1024L * 1024L
         private const val PROGRESS_EMIT_INTERVAL_MS = 220L
         private const val MAX_REDIRECTS = 10
+        private const val MODULE_INSTALL_TIMEOUT_MINUTES = 5L
 
         // Gemma 4 E2B audio encoder expects 16 kHz mono audio, max 30 seconds per clip.
         private const val TARGET_SAMPLE_RATE = 16_000
@@ -70,7 +75,7 @@ class LocalGemmaPlugin : Plugin() {
 
     private data class AudioChunk(val file: File, val startSeconds: Int)
 
-    // LiteRT-LM mandate: single-thread executor exclusively owns Engine creation, inference, and close().
+    // LiteRT-LM mandate: single-thread executor exclusively owns runtime loading, inference, and close().
     private val engineExecutor = Executors.newSingleThreadExecutor()
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val mediaExecutor = Executors.newSingleThreadExecutor()
@@ -81,13 +86,17 @@ class LocalGemmaPlugin : Plugin() {
     private val totalBytesRef = AtomicLong(EXPECTED_BYTES)
 
     @Volatile
-    private var engine: Engine? = null
+    private var runtime: LocalGemmaRuntime? = null
 
     @Volatile
     private var activeBackendName: String = ""
 
     @Volatile
     private var lastErrorMessage: String = ""
+
+    private val splitInstallManager: SplitInstallManager by lazy {
+        SplitInstallManagerFactory.create(context.applicationContext)
+    }
 
     private fun modelsDir(): File {
         val dir = File(context.filesDir, MODELS_DIR)
@@ -101,8 +110,7 @@ class LocalGemmaPlugin : Plugin() {
 
     private fun availableFreeBytes(): Long {
         return try {
-            val stat = StatFs(context.filesDir.absolutePath)
-            stat.availableBytes
+            StatFs(context.filesDir.absolutePath).availableBytes
         } catch (_: Exception) {
             0L
         }
@@ -112,16 +120,190 @@ class LocalGemmaPlugin : Plugin() {
         return file.exists() && file.length() >= (EXPECTED_BYTES * 95L / 100L)
     }
 
+    private fun canLoadRuntimeClass(): Boolean {
+        return try {
+            Class.forName(RUNTIME_IMPL_CLASS, false, javaClass.classLoader)
+            true
+        } catch (_: ClassNotFoundException) {
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isRuntimeModuleInstalled(): Boolean {
+        val inPlay = try {
+            splitInstallManager.installedModules.contains(FEATURE_MODULE_NAME)
+        } catch (_: Throwable) {
+            false
+        }
+        return inPlay || canLoadRuntimeClass()
+    }
+
+    private fun describeSplitError(errorCode: Int): String {
+        return when (errorCode) {
+            SplitInstallErrorCode.API_NOT_AVAILABLE,
+            SplitInstallErrorCode.MODULE_UNAVAILABLE,
+            SplitInstallErrorCode.APP_NOT_OWNED ->
+                "On-demand AI engine requires installing from Google Play (or Internal Testing / bundletool). You can still use a free Gemini API key in Settings."
+            SplitInstallErrorCode.NETWORK_ERROR ->
+                "Check your internet connection and tap Try Again to install the AI engine."
+            SplitInstallErrorCode.INSUFFICIENT_STORAGE ->
+                "Not enough storage space to install the on-demand AI engine."
+            SplitInstallErrorCode.ACTIVE_SESSIONS_LIMIT_EXCEEDED ->
+                "Another Google Play download is in progress. Please wait a moment and retry."
+            SplitInstallErrorCode.INCOMPATIBLE_WITH_EXISTING_SESSION ->
+                "Please close and reopen the app, then tap Download again."
+            else ->
+                "Could not install the on-demand AI engine (code $errorCode). Try again when connected to Google Play."
+        }
+    }
+
+    /**
+     * Installs the `:local_gemma` Play Dynamic Feature Module if not already present,
+     * then activates it in-process with `SplitCompat.install(...)`.
+     */
+    private fun ensureRuntimeModuleInstalled() {
+        if (canLoadRuntimeClass()) return
+        if (isRuntimeModuleInstalled()) {
+            try {
+                SplitCompat.install(context.applicationContext)
+            } catch (_: Throwable) {}
+            if (canLoadRuntimeClass()) return
+        }
+
+        emitProgress("downloading", 0L, 0L, "Installing on-device AI engine…")
+
+        val latch = CountDownLatch(1)
+        val failureRef = AtomicReference<String?>(null)
+        val sessionIdRef = AtomicLong(-1L)
+
+        val listener = SplitInstallStateUpdatedListener { state ->
+            val targetId = sessionIdRef.get()
+            if (targetId != -1L && state.sessionId() != targetId.toInt()) return@SplitInstallStateUpdatedListener
+            when (state.status()) {
+                SplitInstallSessionStatus.PENDING -> {
+                    emitProgress("downloading", 0L, 0L, "Preparing on-device AI engine…")
+                }
+                SplitInstallSessionStatus.DOWNLOADING -> {
+                    val total = state.totalBytesToDownload()
+                    val done = state.bytesDownloaded()
+                    val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 99) else 0
+                    emitProgress(
+                        "downloading",
+                        done,
+                        total,
+                        if (total > 0L) "Installing AI engine… $pct%" else "Installing AI engine…"
+                    )
+                }
+                SplitInstallSessionStatus.DOWNLOADED,
+                SplitInstallSessionStatus.INSTALLING -> {
+                    emitProgress("downloading", 0L, 0L, "Finishing AI engine setup…")
+                }
+                SplitInstallSessionStatus.INSTALLED -> {
+                    try {
+                        SplitCompat.install(context.applicationContext)
+                        activity?.let { SplitCompat.installActivity(it) }
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "SplitCompat install warning", t)
+                    }
+                    latch.countDown()
+                }
+                SplitInstallSessionStatus.FAILED -> {
+                    failureRef.set(describeSplitError(state.errorCode()))
+                    latch.countDown()
+                }
+                SplitInstallSessionStatus.CANCELED -> {
+                    failureRef.set("AI engine setup was canceled.")
+                    latch.countDown()
+                }
+                SplitInstallSessionStatus.REQUIRES_USER_CONFIRMATION -> {
+                    try {
+                        activity?.let { splitInstallManager.startConfirmationDialogForResult(state, it, 9042) }
+                    } catch (t: Throwable) {
+                        failureRef.set("Please confirm the Google Play download prompt and try again.")
+                        latch.countDown()
+                    }
+                }
+                else -> {}
+            }
+        }
+
+        splitInstallManager.registerListener(listener)
+        try {
+            val request = SplitInstallRequest.newBuilder()
+                .addModule(FEATURE_MODULE_NAME)
+                .build()
+
+            val startTask = splitInstallManager.startInstall(request)
+            startTask.addOnSuccessListener { id ->
+                sessionIdRef.set(id.toLong())
+            }.addOnFailureListener { exc ->
+                val msg = if (exc is SplitInstallException) {
+                    describeSplitError(exc.errorCode)
+                } else {
+                    exc.message?.takeIf { it.isNotBlank() }
+                        ?: "Could not start on-demand AI engine download."
+                }
+                failureRef.set(msg)
+                latch.countDown()
+            }
+
+            val completed = latch.await(MODULE_INSTALL_TIMEOUT_MINUTES, TimeUnit.MINUTES)
+            if (!completed) {
+                throw Exception("Timed out waiting for the AI engine to install. Check your connection and try again.")
+            }
+            failureRef.get()?.let { throw Exception(it) }
+        } finally {
+            splitInstallManager.unregisterListener(listener)
+        }
+    }
+
+    private fun getOrCreateRuntimeLocked(): LocalGemmaRuntime {
+        runtime?.let { return it }
+        if (!isRuntimeModuleInstalled()) {
+            throw Exception("The on-demand AI engine isn't installed yet. Tap 'Download Gemma AI' to set it up.")
+        }
+        try {
+            SplitCompat.install(context.applicationContext)
+            activity?.let { SplitCompat.installActivity(it) }
+        } catch (_: Throwable) {}
+
+        val clazz = try {
+            Class.forName(RUNTIME_IMPL_CLASS, true, javaClass.classLoader)
+        } catch (t: Throwable) {
+            throw Exception(
+                "On-demand AI engine module is missing. Please reinstall it from Google Play (or tap Download Gemma AI)."
+            )
+        }
+        val instance = clazz.getDeclaredConstructor().newInstance() as LocalGemmaRuntime
+        runtime = instance
+        return instance
+    }
+
+    private fun closeRuntimeLocked() {
+        val current = runtime ?: return
+        runtime = null
+        activeBackendName = ""
+        try {
+            current.close()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Error closing LocalGemmaRuntime", t)
+        }
+    }
+
     private fun buildStatusObject(): JSObject {
         val file = modelFile()
         val part = partFile()
-        val ready = isModelComplete(file)
+        val moduleReady = isRuntimeModuleInstalled()
+        val modelReady = isModelComplete(file)
+        val ready = moduleReady && modelReady
         val downloading = isDownloading.get()
-        val fileBytes = if (ready) file.length() else 0L
+        val fileBytes = if (modelReady) file.length() else 0L
         val partialBytes = if (part.exists()) part.length() else 0L
         val total = if (totalBytesRef.get() > 0L) totalBytesRef.get() else EXPECTED_BYTES
         val currentBytes = when {
-            ready -> fileBytes
+            modelReady -> fileBytes
             downloading -> downloadedBytes.get().coerceAtLeast(partialBytes)
             else -> partialBytes
         }
@@ -144,16 +326,21 @@ class LocalGemmaPlugin : Plugin() {
             "ready" -> "Ready to transcribe videos & extract recipes offline."
             "downloading" -> "Downloading Gemma AI… $pct%"
             "error" -> lastErrorMessage
-            else -> if (partialBytes > 0L) {
+            else -> if (modelReady && !moduleReady) {
+                "Tap to finish installing the lightweight AI engine (model is already saved on your phone)."
+            } else if (partialBytes > 0L) {
                 "Download paused ($pct%). Tap to resume."
+            } else if (moduleReady) {
+                "One-time setup downloads the Gemma model (~2.3 GB, Wi-Fi recommended)."
             } else {
-                "One-time download (~2.3 GB, Wi-Fi recommended). Works completely offline afterward."
+                "One-time setup installs the AI engine + Gemma model (~2.3 GB, Wi-Fi recommended)."
             }
         }
 
         return JSObject().apply {
             put("state", state)
             put("modelName", MODEL_DISPLAY_NAME)
+            put("moduleInstalled", moduleReady)
             put("fileSizeBytes", fileBytes)
             put("expectedBytes", EXPECTED_BYTES)
             put("partBytes", partialBytes)
@@ -229,56 +416,6 @@ class LocalGemmaPlugin : Plugin() {
             return conn
         }
         throw Exception("Too many redirects while starting model download.")
-    }
-
-    private fun ensureEngineLoadedLocked(): Engine {
-        engine?.let { return it }
-
-        val file = modelFile()
-        if (!isModelComplete(file)) {
-            throw Exception("Gemma AI isn't downloaded yet. Tap 'Download Gemma AI' to set it up.")
-        }
-
-        // Audio encoder runs on CPU (recommended by Google for Gemma 4 E2B PTQ);
-        // main text/decoder tries GPU first for speed, then falls back cleanly to CPU.
-        val attempts = listOf(
-            "gpu" to Backend.GPU(),
-            "cpu" to Backend.CPU()
-        )
-        var lastErr: Throwable? = null
-        for ((name, backend) in attempts) {
-            try {
-                val config = EngineConfig(
-                    modelPath = file.absolutePath,
-                    backend = backend,
-                    audioBackend = Backend.CPU(),
-                    cacheDir = context.cacheDir.absolutePath
-                )
-                val candidate = Engine(config)
-                candidate.initialize()
-                engine = candidate
-                activeBackendName = name
-                Log.i(TAG, "LiteRT-LM Engine initialized (backend=$name, audioBackend=cpu)")
-                return candidate
-            } catch (t: Throwable) {
-                Log.w(TAG, "LiteRT-LM init with audio failed on backend=$name: ${t.message}")
-                lastErr = t
-            }
-        }
-        throw Exception(
-            "Could not start on-device Gemma AI: ${lastErr?.message ?: "unknown error"}"
-        )
-    }
-
-    private fun closeEngineLocked() {
-        val current = engine ?: return
-        engine = null
-        activeBackendName = ""
-        try {
-            current.close()
-        } catch (t: Throwable) {
-            Log.w(TAG, "Error closing LiteRT-LM Engine", t)
-        }
     }
 
     private fun writeWavChunk(outFile: File, pcmBytes: ByteArray, sampleRate: Int) {
@@ -498,7 +635,7 @@ class LocalGemmaPlugin : Plugin() {
     @PluginMethod
     fun downloadModel(call: PluginCall) {
         val target = modelFile()
-        if (isModelComplete(target)) {
+        if (isRuntimeModuleInstalled() && isModelComplete(target)) {
             lastErrorMessage = ""
             call.resolve(buildStatusObject())
             return
@@ -514,6 +651,28 @@ class LocalGemmaPlugin : Plugin() {
         downloadExecutor.execute {
             var conn: HttpURLConnection? = null
             try {
+                // Step 1: Ensure the Play On-Demand `:local_gemma` runtime module is installed.
+                ensureRuntimeModuleInstalled()
+
+                if (cancelRequested.get()) {
+                    isDownloading.set(false)
+                    emitProgress("paused", downloadedBytes.get(), totalBytesRef.get(), "Download paused.")
+                    call.resolve(buildStatusObject())
+                    return@execute
+                }
+
+                // If model weights are already downloaded, we're completely ready!
+                if (isModelComplete(target)) {
+                    lastErrorMessage = ""
+                    downloadedBytes.set(target.length())
+                    totalBytesRef.set(target.length())
+                    isDownloading.set(false)
+                    emitProgress("ready", target.length(), target.length(), "Ready to transcribe videos offline!")
+                    call.resolve(buildStatusObject())
+                    return@execute
+                }
+
+                // Step 2: Resumable download of `gemma-4-E2B-it.litertlm` (~2.3 GB).
                 val part = partFile()
                 var existingBytes = if (part.exists()) part.length() else 0L
                 val free = availableFreeBytes()
@@ -642,7 +801,7 @@ class LocalGemmaPlugin : Plugin() {
         cancelRequested.set(true)
         engineExecutor.execute {
             try {
-                closeEngineLocked()
+                closeRuntimeLocked()
                 val target = modelFile()
                 val part = partFile()
                 if (target.exists()) target.delete()
@@ -650,6 +809,12 @@ class LocalGemmaPlugin : Plugin() {
                 downloadedBytes.set(0L)
                 totalBytesRef.set(EXPECTED_BYTES)
                 lastErrorMessage = ""
+                // Also ask Play Store to deferred-uninstall the dynamic feature module to reclaim space.
+                try {
+                    if (splitInstallManager.installedModules.contains(FEATURE_MODULE_NAME)) {
+                        splitInstallManager.deferredUninstall(listOf(FEATURE_MODULE_NAME))
+                    }
+                } catch (_: Throwable) {}
                 call.resolve(buildStatusObject())
             } catch (t: Throwable) {
                 call.reject("Could not remove local model: ${t.message ?: "unknown error"}")
@@ -665,7 +830,8 @@ class LocalGemmaPlugin : Plugin() {
             call.reject("Missing TikTok URL.")
             return
         }
-        if (!isModelComplete(modelFile())) {
+        val model = modelFile()
+        if (!isRuntimeModuleInstalled() || !isModelComplete(model)) {
             call.reject("Tap 'Download Gemma AI' first to finish the one-time setup.")
             return
         }
@@ -680,17 +846,14 @@ class LocalGemmaPlugin : Plugin() {
                 emitTranscribeProgress(32, "Extracting audio on your phone…")
                 val chunks = extractWavChunks16kMono(downloaded.videoFile, chunkDir)
 
-                // Run LiteRT-LM inference on its dedicated single-thread executor.
                 val resultFuture = engineExecutor.submit<Pair<String, String>> {
-                    val activeEngine = ensureEngineLoadedLocked()
-                    val asrConfig = ConversationConfig(
-                        systemInstruction = Contents.of(
-                            "You are a verbatim speech-to-text transcriber. Listen carefully and output ONLY the exact spoken words. Do not summarize, translate, or add commentary."
-                        ),
-                        samplerConfig = SamplerConfig(topK = 10, topP = 0.9, temperature = 0.0),
-                        thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
-                        maxOutputToken = 512
+                    val activeRuntime = getOrCreateRuntimeLocked()
+                    val backend = activeRuntime.ensureLoaded(
+                        modelPath = model.absolutePath,
+                        cacheDirPath = context.cacheDir.absolutePath
                     )
+                    activeBackendName = backend
+
                     val lines = mutableListOf<String>()
                     val total = chunks.size
                     chunks.forEachIndexed { idx, chunk ->
@@ -703,13 +866,14 @@ class LocalGemmaPlugin : Plugin() {
                                 "Transcribing part ${idx + 1} of $total offline…"
                             }
                         )
-                        val chunkText = activeEngine.createConversation(asrConfig).use { conversation ->
-                            val contents = Contents.of(
-                                Content.AudioFile(chunk.file.absolutePath),
-                                Content.Text("Transcribe the spoken words in this audio clip verbatim.")
-                            )
-                            conversation.sendMessage(contents).toString().trim()
-                        }
+                        val chunkText = activeRuntime.transcribeWavChunk(
+                            modelPath = model.absolutePath,
+                            cacheDirPath = context.cacheDir.absolutePath,
+                            wavPath = chunk.file.absolutePath,
+                            systemInstruction = "You are a verbatim speech-to-text transcriber. Listen carefully and output ONLY the exact spoken words. Do not summarize, translate, or add commentary.",
+                            prompt = "Transcribe the spoken words in this audio clip verbatim.",
+                            maxOutputTokens = 512
+                        )
                         if (chunkText.isNotEmpty()) {
                             lines.add("[${formatTimestamp(chunk.startSeconds)}] $chunkText")
                         }
@@ -718,7 +882,7 @@ class LocalGemmaPlugin : Plugin() {
                     if (transcript.isEmpty()) {
                         throw Exception("No spoken words were detected in this video.")
                     }
-                    transcript to activeBackendName
+                    transcript to backend
                 }
 
                 val (transcript, backendUsed) = resultFuture.get()
@@ -764,26 +928,26 @@ class LocalGemmaPlugin : Plugin() {
         val temperature = call.getDouble("temperature") ?: 0.1
         val topK = call.getInt("topK") ?: 20
         val maxOutputTokens = call.getInt("maxOutputTokens") ?: 1600
+        val model = modelFile()
+        if (!isRuntimeModuleInstalled() || !isModelComplete(model)) {
+            call.reject("Tap 'Download Gemma AI' first to finish the one-time setup.")
+            return
+        }
 
         engineExecutor.execute {
             try {
-                val activeEngine = ensureEngineLoadedLocked()
-                val config = ConversationConfig(
-                    systemInstruction = if (systemInstruction.isNotEmpty()) Contents.of(systemInstruction) else null,
-                    samplerConfig = SamplerConfig(
-                        topK = topK.coerceAtLeast(1),
-                        topP = 0.9,
-                        temperature = temperature.coerceIn(0.0, 1.5)
-                    ),
-                    thinkingConfig = ThinkingConfig(
-                        enableThinking = false,
-                        thinkingTokenBudget = 0
-                    ),
-                    maxOutputToken = maxOutputTokens.coerceAtLeast(64)
+                val activeRuntime = getOrCreateRuntimeLocked()
+                val text = activeRuntime.generate(
+                    modelPath = model.absolutePath,
+                    cacheDirPath = context.cacheDir.absolutePath,
+                    prompt = prompt,
+                    systemInstruction = systemInstruction,
+                    temperature = temperature,
+                    topK = topK,
+                    maxOutputTokens = maxOutputTokens
                 )
-                val text = activeEngine.createConversation(config).use { conversation ->
-                    conversation.sendMessage(prompt).toString().trim()
-                }
+                val backend = activeRuntime.getActiveBackend()
+                activeBackendName = backend
                 if (text.isEmpty()) {
                     call.reject("On-device Gemma returned an empty response. Try again.")
                     return@execute
@@ -791,7 +955,7 @@ class LocalGemmaPlugin : Plugin() {
                 call.resolve(JSObject().apply {
                     put("text", text)
                     put("modelName", MODEL_DISPLAY_NAME)
-                    put("backend", activeBackendName)
+                    put("backend", backend)
                 })
             } catch (t: Throwable) {
                 Log.w(TAG, "generateContent failed", t)
@@ -807,7 +971,7 @@ class LocalGemmaPlugin : Plugin() {
         super.handleOnDestroy()
         cancelRequested.set(true)
         try {
-            engineExecutor.submit { closeEngineLocked() }.get()
+            engineExecutor.submit { closeRuntimeLocked() }.get()
         } catch (_: Exception) {
             // Best-effort cleanup during teardown
         }

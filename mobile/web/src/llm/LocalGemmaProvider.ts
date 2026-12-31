@@ -15,6 +15,7 @@ export type LocalGemmaState = "not_downloaded" | "downloading" | "ready" | "erro
 export interface LocalGemmaStatus {
   state: LocalGemmaState;
   modelName: string;
+  moduleInstalled?: boolean;
   fileSizeBytes: number;
   expectedBytes: number;
   partBytes: number;

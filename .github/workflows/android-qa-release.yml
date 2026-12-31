@@ -54,27 +54,31 @@ jobs:
           npx cap update android
           node scripts/secret-scan.mjs android/app/src/main/assets/public
 
-      - name: Build Android QA APK (releaseCleanDebug)
+      - name: Build Android QA APK (embedded LiteRT-LM) & Play On-Demand AAB
         working-directory: mobile/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleReleaseCleanDebug --no-daemon
+          ./gradlew assembleReleaseCleanDebug -PembedLocalGemma=true --no-daemon
+          ./gradlew bundleReleaseCleanDebug --no-daemon
 
-      - name: Stage APK artifact
+      - name: Stage release artifacts
         run: |
           cp mobile/android/app/build/outputs/apk/releaseClean/debug/app-releaseClean-debug.apk app-debug-or-qa.apk
-          ls -lh app-debug-or-qa.apk
+          cp mobile/android/app/build/outputs/bundle/releaseCleanDebug/app-releaseClean-debug.aab app-ondemand.aab
+          ls -lh app-debug-or-qa.apk app-ondemand.aab
 
-      - name: Upload APK to GitHub Pre-release
+      - name: Upload APK and AAB to GitHub Pre-release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" app-debug-or-qa.apk --clobber
+            gh release upload "$RELEASE_TAG" app-debug-or-qa.apk app-ondemand.aab --clobber
           else
-            gh release create "$RELEASE_TAG" app-debug-or-qa.apk \
+            gh release create "$RELEASE_TAG" app-debug-or-qa.apk app-ondemand.aab \
               --prerelease \
-              --title "Mobile QA ${RELEASE_TAG#mobile-qa-} (Android APK — One-Tap On-Device Gemma AI)" \
-              --notes "Automated clean \`releaseClean\` Android QA APK built from \`${RELEASE_TAG}\` with one-tap offline **Gemma 4 E2B (LiteRT-LM)** and **Gemini Nano (AICore)** support."
+              --title "Mobile QA ${RELEASE_TAG#mobile-qa-} (Embedded APK + Play On-Demand AAB)" \
+              --notes "Automated clean \`releaseClean\` artifacts built from \`${RELEASE_TAG}\`:
+- \`app-debug-or-qa.apk\`: Standalone sideload APK with LiteRT-LM embedded for one-tap offline **Gemma 4 E2B** without Google Play.
+- \`app-ondemand.aab\`: Google Play App Bundle keeping the base module small (~6 MB) with \`:local_gemma\` delivered on demand via Play Feature Delivery."
           fi

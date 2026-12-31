@@ -1,6 +1,6 @@
 {
   "name": "tiktok-recipe-studio-mobile",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "private": true,
   "description": "Cross-platform mobile wrapper (Android + iOS/iPadOS) for TikTok Recipe Studio using Capacitor",
   "type": "module",
@@ -13,6 +13,8 @@
     "test": "node --test tests/core.test.mjs",
     "cap:sync": "npm run build:releaseClean && npx cap sync",
     "android:artifacts": "bash scripts/build-android.sh",
+    "android:apk:embedded": "bash -c 'cd android && ./gradlew assembleReleaseCleanDebug -PembedLocalGemma=true --no-daemon'",
+    "android:aab:ondemand": "bash -c 'cd android && ./gradlew bundleReleaseCleanDebug --no-daemon'",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

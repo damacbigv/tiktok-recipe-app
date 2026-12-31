@@ -1,14 +1,22 @@
 package com.damacbigv.tiktokrecipestudio;
 
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
+import com.google.android.play.core.splitcompat.SplitCompat;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends BridgeActivity {
     private static volatile String pendingSharedUrl = null;
+
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(newBase);
+        SplitCompat.installActivity(this);
+    }
 
     public static String consumePendingSharedUrl() {
         String url = pendingSharedUrl;

@@ -105,35 +105,65 @@ test("Android app integrates ML Kit GenAI Prompt API (Gemini Nano / AICore)", ()
   assert.match(factoryTs, /gemini_nano/);
 });
 
-test("Android app integrates LiteRT-LM one-tap downloadable Gemma 4 E2B", () => {
+test("Android isolates LiteRT-LM in on-demand :local_gemma Play Dynamic Feature Module", () => {
+  const settingsGradle = fs.readFileSync("android/settings.gradle", "utf8");
   const rootGradle = fs.readFileSync("android/build.gradle", "utf8");
   const appGradle = fs.readFileSync("android/app/build.gradle", "utf8");
-  const manifest = fs.readFileSync("android/app/src/main/AndroidManifest.xml", "utf8");
+  const appManifest = fs.readFileSync("android/app/src/main/AndroidManifest.xml", "utf8");
+  const featGradle = fs.readFileSync("android/local_gemma/build.gradle", "utf8");
+  const featManifest = fs.readFileSync("android/local_gemma/src/main/AndroidManifest.xml", "utf8");
   const proguard = fs.readFileSync("android/app/proguard-rules.pro", "utf8");
   const mainActivity = fs.readFileSync(
     "android/app/src/main/java/com/damacbigv/tiktokrecipestudio/MainActivity.java",
+    "utf8"
+  );
+  const runtimeKt = fs.readFileSync(
+    "android/app/src/main/java/com/damacbigv/tiktokrecipestudio/LocalGemmaRuntime.kt",
     "utf8"
   );
   const pluginKt = fs.readFileSync(
     "android/app/src/main/java/com/damacbigv/tiktokrecipestudio/LocalGemmaPlugin.kt",
     "utf8"
   );
+  const engineKt = fs.readFileSync(
+    "android/local_gemma/src/main/java/com/damacbigv/tiktokrecipestudio/localgemma/LiteRtLocalGemmaEngine.kt",
+    "utf8"
+  );
   const providerTs = fs.readFileSync("web/src/llm/LocalGemmaProvider.ts", "utf8");
   const factoryTs = fs.readFileSync("web/src/llm/providerFactory.ts", "utf8");
 
+  assert.match(settingsGradle, /embedLocalGemma/);
+  assert.match(settingsGradle, /include\s+':local_gemma'/);
   assert.match(rootGradle, /kotlin-gradle-plugin:2\.4\.0/);
-  assert.match(appGradle, /com\.google\.ai\.edge\.litertlm:litertlm-android:0\.21\.0/);
-  assert.match(manifest, /libOpenCL\.so/);
-  assert.match(manifest, /libvndksupport\.so/);
+  assert.match(appGradle, /def embedLocalGemma\s*=/);
+  assert.match(appGradle, /dynamicFeatures\s*=\s*\[':local_gemma'\]/);
+  assert.match(appGradle, /com\.google\.android\.play:feature-delivery:2\.1\.0/);
+  assert.match(appGradle, /if\s*\(embedLocalGemma\)[\s\S]*com\.google\.ai\.edge\.litertlm:litertlm-android:0\.21\.0/);
+  assert.doesNotMatch(appManifest, /libOpenCL\.so/, "OpenCL native lib belongs in :local_gemma or src/embedded overlay");
+  const embeddedManifest = fs.readFileSync("android/app/src/embedded/AndroidManifest.xml", "utf8");
+  assert.match(embeddedManifest, /libOpenCL\.so/);
+  assert.match(embeddedManifest, /libvndksupport\.so/);
+  assert.match(featGradle, /com\.android\.dynamic-feature/);
+  assert.match(featGradle, /com\.google\.ai\.edge\.litertlm:litertlm-android:0\.21\.0/);
+  assert.match(featManifest, /dist:on-demand/);
+  assert.match(featManifest, /libOpenCL\.so/);
+  assert.match(featManifest, /libvndksupport\.so/);
   assert.match(proguard, /com\.google\.ai\.edge\.litertlm/);
   assert.match(proguard, /LocalGemmaPlugin/);
+  assert.match(proguard, /LocalGemmaRuntime/);
+  assert.match(proguard, /LiteRtLocalGemmaEngine/);
+  assert.match(mainActivity, /SplitCompat\.installActivity/);
   assert.match(mainActivity, /registerPlugin\(LocalGemmaPlugin\.class\)/);
+  assert.match(runtimeKt, /interface LocalGemmaRuntime/);
   assert.match(pluginKt, /@CapacitorPlugin\(name = "LocalGemma"\)/);
+  assert.match(pluginKt, /SplitInstallManagerFactory/);
   assert.match(pluginKt, /gemma-4-E2B-it\.litertlm/);
   assert.match(pluginKt, /Range/);
-  assert.match(pluginKt, /audioBackend = Backend\.CPU\(\)/);
   assert.match(pluginKt, /fun transcribeTikTok/);
   assert.match(pluginKt, /MediaExtractor/);
+  assert.doesNotMatch(pluginKt, /import com\.google\.ai\.edge\.litertlm/, "base plugin must not import LiteRT-LM");
+  assert.match(engineKt, /audioBackend = Backend\.CPU\(\)/);
+  assert.match(engineKt, /: LocalGemmaRuntime/);
   assert.match(providerTs, /registerPlugin<NativeLocalGemmaPlugin>\("LocalGemma"\)/);
   assert.match(providerTs, /transcribeTikTok/);
   assert.match(factoryTs, /local_gemma/);

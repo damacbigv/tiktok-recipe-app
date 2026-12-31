@@ -1,4 +1,7 @@
 include ':app'
+if (!providers.gradleProperty('embedLocalGemma').getOrElse('false').toBoolean()) {
+    include ':local_gemma'
+}
 include ':capacitor-cordova-android-plugins'
 project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
 
