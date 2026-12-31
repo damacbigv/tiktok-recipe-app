@@ -189,6 +189,10 @@ test("Mobile UI implements cookbook grid, grouped ingredients, edit dialog, Undo
   assert.match(mainTs, /Transcript & Source/);
   assert.match(mainTs, /importQueue/);
   assert.match(mainTs, /popover",\s*"manual"/);
+  assert.match(mainTs, /settingsTab/);
+  assert.match(mainTs, /Changes save automatically/);
   assert.match(stylesCss, /overscroll-behavior:\s*contain/);
   assert.match(stylesCss, /\.recipe-grid/);
+  assert.match(stylesCss, /\.settings-tabs/);
+  assert.match(stylesCss, /\.dialog-foot/);
 });

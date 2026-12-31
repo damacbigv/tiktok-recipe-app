@@ -229,6 +229,9 @@ interface AppState {
   clipboardHintUrl: string | null;
   mobileView: "recipes" | "import" | "recipe";
   recipeSubTab: "recipe" | "transcript";
+  settingsTab: "general" | "advanced";
+  settingsTestResult: string;
+  settingsBackupMsg: string;
   activeTagFilter: string;
   hasKey: boolean;
   keySource: "vault" | "devKey" | "none";
@@ -260,6 +263,9 @@ const state: AppState = {
   clipboardHintUrl: null,
   mobileView: "recipes",
   recipeSubTab: "recipe",
+  settingsTab: "general",
+  settingsTestResult: "",
+  settingsBackupMsg: "",
   activeTagFilter: "",
   hasKey: false,
   keySource: "none",
@@ -1144,8 +1150,16 @@ function handleIncomingSharedUrl(raw: string): void {
   }
 }
 
+let settingsCloseBound = false;
 function openSettingsModal(): void {
   if (!settingsDialog) return;
+  if (!settingsCloseBound) {
+    settingsDialog.addEventListener("close", () => {
+      render();
+    });
+    settingsCloseBound = true;
+  }
+  state.settingsTab = "general";
   renderSettingsDialog();
   settingsDialog.showModal();
 }
@@ -2389,577 +2403,707 @@ function buildMobileNav(): HTMLElement {
   ]);
 }
 
+let settingsSavedFlashTimer: number | null = null;
+let backendSaveDebounceTimer: number | null = null;
+
 function renderSettingsDialog(): void {
   if (!settingsDialog) return;
+  const prevBody = settingsDialog.querySelector(".dialog-body") as HTMLElement | null;
+  const prevScrollTop = prevBody ? prevBody.scrollTop : 0;
+
   const cacheStats = getCachedMediaStats();
   const s = state.settings;
-
-  const closeBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Close" });
-  closeBtn.addEventListener("click", () => settingsDialog?.close());
-
-  // 1. Appearance (Theme + Accent)
-  const themeSelect = el("select", { id: "s-theme" }, [
-    el("option", { value: "system", text: "System Default" }),
-    el("option", { value: "light", text: "Light" }),
-    el("option", { value: "dark", text: "Dark" }),
-    el("option", { value: "kitchen", text: "High-Contrast / Kitchen Mode" }),
-  ]);
-  themeSelect.value = s.theme_mode;
-  themeSelect.addEventListener("change", () => {
-    state.settings.theme_mode = themeSelect.value as ThemeMode;
-    saveSettings(state.settings);
-    applyTheme(state.settings.theme_mode, state.settings.accent_preset);
-  });
-
-  const accentRow = el("div", { class: "swatch-row" });
-  const accents: Array<{ id: AccentPreset; label: string }> = [
-    { id: "terracotta", label: "Terracotta" },
-    { id: "sage", label: "Sage" },
-    { id: "cobalt", label: "Cobalt" },
-    { id: "plum", label: "Plum" },
-  ];
-  for (const a of accents) {
-    const sw = el("button", {
-      type: "button",
-      class: "swatch",
-      text: a.label,
-      "aria-pressed": String(s.accent_preset === a.id),
-    });
-    sw.addEventListener("click", () => {
-      state.settings.accent_preset = a.id;
-      saveSettings(state.settings);
-      applyTheme(state.settings.theme_mode, state.settings.accent_preset);
-      renderSettingsDialog();
-    });
-    accentRow.append(sw);
-  }
-
-  // 2. AI Provider Setup (One-Tap On-Device Gemma AI, API Keys, or Pixel 9+ AICore)
   const showLocalGemmaOption = isLocalGemmaPlatformSupported();
   const showGeminiNanoOption = isGeminiNanoPlatformSupported();
-  const modeLocalGemma = el("input", {
-    type: "radio",
-    name: "provider_mode",
-    value: "local_gemma",
-    checked: s.provider_mode === "local_gemma",
-  });
-  const modeNano = el("input", {
-    type: "radio",
-    name: "provider_mode",
-    value: "gemini_nano",
-    checked: s.provider_mode === "gemini_nano",
-  });
-  const modeGemini = el("input", {
-    type: "radio",
-    name: "provider_mode",
-    value: "gemini_byok",
-    checked: s.provider_mode === "gemini_byok",
-  });
-  const modeOpenAI = el("input", {
-    type: "radio",
-    name: "provider_mode",
-    value: "openai_byok",
-    checked: s.provider_mode === "openai_byok",
-  });
-  const modeNone = el("input", {
-    type: "radio",
-    name: "provider_mode",
-    value: "open_default",
-    checked: s.provider_mode === "open_default",
+
+  // Always-visible footer auto-save indicator
+  const saveStatusEl = el("span", {
+    id: "s-autosave-status",
+    class: "autosave-status",
+    role: "status",
+    "aria-live": "polite",
+    text: "Changes save automatically",
   });
 
-  const geminiKeyInput = el("input", {
-    type: "password",
-    id: "s-gemini-key",
-    placeholder: state.hasKey
-      ? `Saved (${state.keyPreview}) — enter new key to replace`
-      : "Paste free Gemini API key from Google AI Studio",
-    autocomplete: "new-password",
-  });
-  const geminiModelSelect = el(
-    "select",
-    { id: "s-gemini-model", disabled: !state.hasKey },
-    GEMINI_MODELS.map((m) => el("option", { value: m.id, text: m.label }))
-  );
-  geminiModelSelect.value = s.gemini_model;
+  const flashSaved = (label = "Saved ✓") => {
+    saveStatusEl.textContent = label;
+    saveStatusEl.classList.add("is-saved");
+    if (settingsSavedFlashTimer !== null) {
+      window.clearTimeout(settingsSavedFlashTimer);
+    }
+    settingsSavedFlashTimer = window.setTimeout(() => {
+      saveStatusEl.textContent = "Changes save automatically";
+      saveStatusEl.classList.remove("is-saved");
+      settingsSavedFlashTimer = null;
+    }, 2000);
+  };
 
-  const openaiKeyInput = el("input", {
-    type: "password",
-    id: "s-openai-key",
-    placeholder: state.hasOpenAIKey
-      ? `Saved (${state.openaiKeyPreview}) — enter new key to replace`
-      : "Paste OpenAI API key (sk-…)",
-    autocomplete: "new-password",
-  });
-  const openaiModelSelect = el(
-    "select",
-    { id: "s-openai-model", disabled: !state.hasOpenAIKey },
-    OPENAI_MODELS.map((m) => el("option", { value: m.id, text: m.label }))
-  );
-  openaiModelSelect.value = s.openai_model;
-
-  const testResult = el("p", { class: "muted", role: "status" });
-
-  const getGeminiBtn = el("a", {
-    class: "btn btn-secondary btn-sm",
-    href: "https://aistudio.google.com/apikey",
-    target: "_blank",
-    rel: "noopener noreferrer",
-    text: "Get Free Gemini Key ↗",
-  });
-  const saveGeminiBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Save Gemini Key" });
-  saveGeminiBtn.addEventListener("click", async () => {
-    const val = geminiKeyInput.value.trim();
-    if (!val) return;
-    await setGeminiApiKey(val);
-    state.settings.provider_mode = "gemini_byok";
+  const persistSettingsNow = (label = "Saved ✓") => {
     saveSettings(state.settings);
-    await refreshKeyState();
-    testResult.textContent = `Gemini key saved in ${getSecureStorageBackendLabel()}.`;
-    geminiKeyInput.value = "";
-    renderSettingsDialog();
-  });
-  const clearGeminiBtn = el("button", {
-    type: "button",
-    class: "btn btn-danger btn-sm",
-    text: "Clear Gemini Key",
-    hidden: !state.hasKey,
-  });
-  clearGeminiBtn.addEventListener("click", async () => {
-    await clearGeminiApiKey();
-    await refreshKeyState();
-    if (state.settings.provider_mode === "gemini_byok") {
-      state.settings.provider_mode = state.hasOpenAIKey ? "openai_byok" : "open_default";
-      saveSettings(state.settings);
-    }
-    renderSettingsDialog();
-    render();
-  });
+    flashSaved(label);
+  };
 
-  const getOpenAIBtn = el("a", {
-    class: "btn btn-secondary btn-sm",
-    href: "https://platform.openai.com/api-keys",
-    target: "_blank",
-    rel: "noopener noreferrer",
-    text: "Get OpenAI Key ↗",
-  });
-  const saveOpenAIBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Save OpenAI Key" });
-  saveOpenAIBtn.addEventListener("click", async () => {
-    const val = openaiKeyInput.value.trim();
-    if (!val) return;
-    await setOpenAIApiKey(val);
-    state.settings.provider_mode = "openai_byok";
-    saveSettings(state.settings);
-    await refreshKeyState();
-    testResult.textContent = `OpenAI key saved in ${getSecureStorageBackendLabel()}.`;
-    openaiKeyInput.value = "";
-    renderSettingsDialog();
-  });
-  const clearOpenAIBtn = el("button", {
-    type: "button",
-    class: "btn btn-danger btn-sm",
-    text: "Clear OpenAI Key",
-    hidden: !state.hasOpenAIKey,
-  });
-  clearOpenAIBtn.addEventListener("click", async () => {
-    await clearOpenAIApiKey();
-    await refreshKeyState();
-    if (state.settings.provider_mode === "openai_byok") {
-      state.settings.provider_mode = state.hasKey ? "gemini_byok" : "open_default";
-      saveSettings(state.settings);
-    }
-    renderSettingsDialog();
-    render();
-  });
+  let flushBackendInput = () => {};
 
-  const testBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Test Active Provider" });
-  testBtn.addEventListener("click", async () => {
-    testResult.textContent = "Testing connection…";
-    if (geminiKeyInput.value.trim()) {
-      await setGeminiApiKey(geminiKeyInput.value.trim());
-      state.settings.provider_mode = "gemini_byok";
-      await refreshKeyState();
-    } else if (openaiKeyInput.value.trim()) {
-      await setOpenAIApiKey(openaiKeyInput.value.trim());
-      state.settings.provider_mode = "openai_byok";
-      await refreshKeyState();
-    } else if (showLocalGemmaOption && modeLocalGemma.checked) {
-      state.settings.provider_mode = "local_gemma";
-    } else if (showGeminiNanoOption && modeNano.checked) {
-      state.settings.provider_mode = "gemini_nano";
-    } else if (modeGemini.checked) {
-      state.settings.provider_mode = "gemini_byok";
-    } else if (modeOpenAI.checked) {
-      state.settings.provider_mode = "openai_byok";
-    } else {
-      state.settings.provider_mode = "open_default";
-    }
-    const { provider } = await resolveLLMProvider(state.settings);
-    const res = await provider.testConnection();
-    state.keyValidated = res.ok;
-    if (state.settings.provider_mode === "gemini_nano") {
-      await refreshGeminiNanoStatus();
-    }
-    testResult.textContent = `${res.ok ? "OK" : "Error"}: ${res.message}`;
-  });
+  const closeSettingsCleanly = () => {
+    flushBackendInput();
+    settingsDialog?.close();
+  };
 
-  const nanoCheckBtn = el("button", {
+  const closeBtn = el("button", {
     type: "button",
     class: "btn btn-secondary btn-sm",
-    disabled: state.geminiNanoBusy,
-    text: state.geminiNanoBusy ? "Checking…" : "Check AICore Status",
+    text: "×",
+    "aria-label": "Close settings",
   });
-  nanoCheckBtn.addEventListener("click", async () => {
-    state.geminiNanoBusy = true;
-    state.geminiNanoDownloadText = "";
-    renderSettingsDialog();
-    const st = await refreshGeminiNanoStatus();
-    state.geminiNanoBusy = false;
-    renderSettingsDialog();
-    render();
-    if (settingsDialog && settingsDialog.open) {
-      const liveStatus = settingsDialog.querySelector("#s-nano-status-msg");
-      if (liveStatus) liveStatus.textContent = st.message;
-    }
-  });
+  closeBtn.addEventListener("click", closeSettingsCleanly);
 
-  const nanoDownloadBtn = el("button", {
+  const doneBtn = el("button", {
     type: "button",
     class: "btn btn-primary btn-sm",
-    disabled: state.geminiNanoBusy,
-    hidden: state.geminiNanoStatus?.status !== "downloadable",
-    text: "Download Gemini Nano",
+    text: "Done",
   });
-  nanoDownloadBtn.addEventListener("click", async () => {
-    state.geminiNanoBusy = true;
-    state.geminiNanoDownloadText = "Starting AICore model download…";
-    renderSettingsDialog();
-    try {
-      const st = await downloadGeminiNanoModel((evt) => {
-        if (evt.state === "started") {
-          const mb = evt.bytesToDownload ? ` (${(evt.bytesToDownload / (1024 * 1024)).toFixed(0)} MB)` : "";
-          state.geminiNanoDownloadText = `Downloading Gemini Nano${mb}…`;
-        } else if (evt.state === "progress") {
-          const dlMb = ((evt.totalBytesDownloaded || 0) / (1024 * 1024)).toFixed(1);
-          const totMb = evt.bytesToDownload ? ` / ${(evt.bytesToDownload / (1024 * 1024)).toFixed(0)} MB` : "";
-          state.geminiNanoDownloadText = `Downloaded ${dlMb} MB${totMb}…`;
-        } else if (evt.state === "completed") {
-          state.geminiNanoDownloadText = "Download complete! Gemini Nano is ready.";
-        } else if (evt.state === "failed") {
-          state.geminiNanoDownloadText = evt.message || "Download failed.";
-        }
-        const liveDl = settingsDialog?.querySelector("#s-nano-dl-msg");
-        if (liveDl) liveDl.textContent = state.geminiNanoDownloadText;
-      });
-      state.geminiNanoStatus = st;
-      state.geminiNanoDownloadText = st.message;
-    } catch (err) {
-      state.geminiNanoDownloadText = err instanceof Error ? err.message : String(err);
-    } finally {
-      state.geminiNanoBusy = false;
+  doneBtn.addEventListener("click", closeSettingsCleanly);
+
+  // Pinned General | Advanced tab strip
+  const mkSettingsTab = (id: "general" | "advanced", label: string) => {
+    const active = state.settingsTab === id;
+    const btn = el("button", {
+      type: "button",
+      role: "tab",
+      class: `settings-tab${active ? " active" : ""}`,
+      "aria-selected": active ? "true" : "false",
+      text: label,
+    });
+    btn.addEventListener("click", () => {
+      flushBackendInput();
+      state.settingsTab = id;
       renderSettingsDialog();
-      render();
-    }
-  });
+    });
+    return btn;
+  };
 
-  const nanoStatus = state.geminiNanoStatus;
-  const nanoBadgeText = nanoStatus
-    ? `Status: ${nanoStatus.status.toUpperCase()}${nanoStatus.baseModelName ? ` · ${nanoStatus.baseModelName}` : ""}${nanoStatus.tokenLimit ? ` · ${nanoStatus.tokenLimit} tok` : ""}`
-    : "Status: Not checked yet";
-
-  const backendInput = el("input", {
-    type: "url",
-    placeholder: "http://192.168.1.x:8765 (optional desktop Companion Backend)",
-    value: s.companion_backend_url,
-  });
-
-  // 3. Storage Policy
-  const spAuto = el("input", {
-    type: "radio",
-    name: "storage_policy",
-    value: "auto_delete",
-    checked: s.storage_policy === "auto_delete",
-  });
-  const spKeep = el("input", {
-    type: "radio",
-    name: "storage_policy",
-    value: "keep_local",
-    checked: s.storage_policy === "keep_local",
-  });
-
-  const clearCacheBtn = el("button", {
-    type: "button",
-    class: "btn btn-secondary btn-sm",
-    text: `Clear Cached Media (${cacheStats.formatted})`,
-  });
-  clearCacheBtn.addEventListener("click", async () => {
-    const res = await clearAllCachedMedia();
-    testResult.textContent = `Cleared ${res.removed} cached item(s).`;
-    renderSettingsDialog();
-  });
-
-  const saveSettingsBtn = el("button", { type: "button", class: "btn btn-primary", text: "Save Settings" });
-  saveSettingsBtn.addEventListener("click", () => {
-    state.settings.provider_mode = showLocalGemmaOption && modeLocalGemma.checked
-      ? "local_gemma"
-      : showGeminiNanoOption && modeNano.checked
-        ? "gemini_nano"
-        : modeGemini.checked
-          ? "gemini_byok"
-          : modeOpenAI.checked
-            ? "openai_byok"
-            : "open_default";
-    state.settings.gemini_model = geminiModelSelect.value;
-    state.settings.openai_model = openaiModelSelect.value;
-    state.settings.companion_backend_url = backendInput.value.trim();
-    state.settings.storage_policy = (spKeep.checked ? "keep_local" : "auto_delete") as StoragePolicy;
-    saveSettings(state.settings);
-    settingsDialog?.close();
-    render();
-  });
-
-  const body = el("div", { class: "dialog-body" }, [
-    showLocalGemmaOption ? buildLocalGemmaCard("settings") : null,
-    el("fieldset", { class: "fieldset" }, [
-      el("legend", { text: "Appearance & Kitchen Mode" }),
-      el("div", { class: "field" }, [
-        el("label", { for: "s-theme", text: "Theme" }),
-        themeSelect,
-      ]),
-      el("div", { class: "field" }, [
-        el("label", { text: "Accent preset" }),
-        accentRow,
-      ]),
-    ]),
-    el("fieldset", { class: "fieldset" }, [
-      el("legend", { text: "AI Mode & Optional API Keys" }),
-      el("p", {
-        class: "muted",
-        text: "On-device Gemma AI works privately without any account or key. Optionally add a free Google Gemini or OpenAI key below (stored encrypted in " +
-          getSecureStorageBackendLabel() +
-          ").",
-      }),
-      showLocalGemmaOption
-        ? el("label", { class: "radio-card" }, [
-            modeLocalGemma,
-            el("span", {}, [
-              el("strong", { text: "On-Device Gemma AI (Recommended · Offline & Private)" }),
-              el("p", {
-                class: "muted",
-                text: "One-tap 2.3 GB download. Automatically transcribes TikTok video audio and extracts recipes right on your phone — zero accounts or cloud AI.",
-              }),
-            ]),
-          ])
-        : null,
-      el("label", { class: "radio-card" }, [
-        modeGemini,
-        el("span", {}, [
-          el("strong", { text: "Google Gemini (Free Key · Auto Video Transcription)" }),
-          el("p", {
-            class: "muted",
-            text: "Full automatic TikTok video transcription + recipe extraction using your free Google AI Studio key.",
-          }),
-        ]),
-      ]),
-      el("label", { class: "radio-card" }, [
-        modeOpenAI,
-        el("span", {}, [
-          el("strong", { text: "OpenAI / ChatGPT (API Key)" }),
-          el("p", {
-            class: "muted",
-            text: "Extracts structured recipes from pasted transcripts using your OpenAI API key.",
-          }),
-        ]),
-      ]),
-      el("label", { class: "radio-card" }, [
-        modeNone,
-        el("span", {}, [
-          el("strong", { text: "No AI Yet (Simple Draft Parser)" }),
-          el("p", {
-            class: "muted",
-            text: "Save TikTok links and organize pasted transcripts with basic offline rules.",
-          }),
-        ]),
-      ]),
-      el("div", { class: "field" }, [
-        el("label", { for: "s-gemini-key", text: "Google Gemini API Key" }),
-        geminiKeyInput,
-        el("div", { class: "row-wrap" }, [getGeminiBtn, saveGeminiBtn, clearGeminiBtn]),
-      ]),
-      el("div", { class: "field" }, [
-        el("label", { for: "s-gemini-model", text: "Gemini model tier" }),
-        geminiModelSelect,
-      ]),
-      el("div", { class: "field" }, [
-        el("label", { for: "s-openai-key", text: "OpenAI (ChatGPT) API Key" }),
-        openaiKeyInput,
-        el("div", { class: "row-wrap" }, [getOpenAIBtn, saveOpenAIBtn, clearOpenAIBtn]),
-      ]),
-      el("div", { class: "field" }, [
-        el("label", { for: "s-openai-model", text: "OpenAI model tier" }),
-        openaiModelSelect,
-      ]),
-      showGeminiNanoOption
-        ? el(
-            "details",
-            {
-              class: "advanced-details",
-              open: s.provider_mode === "gemini_nano",
-            },
-            [
-              el("summary", { text: "Advanced: Built-in Pixel Gemini Nano (Pixel 9+)" }),
-              el("div", { class: "field" }, [
-                el("label", { class: "radio-card" }, [
-                  modeNano,
-                  el("span", {}, [
-                    el("strong", { text: "Built-in Gemini Nano (AICore)" }),
-                    el("p", {
-                      class: "muted",
-                      text: "Uses Google's built-in system AI on supported phones (Pixel 9, 10, 11+). Not available on Pixel 8 Pro.",
-                    }),
-                  ]),
-                ]),
-                el("span", {
-                  class: `pill${nanoStatus?.status === "available" ? " pill-ok" : " pill-warn"}`,
-                  text: nanoBadgeText,
-                }),
-                el("p", {
-                  id: "s-nano-status-msg",
-                  class: "muted",
-                  text: nanoStatus?.message || "Tap 'Check AICore Status' to verify whether Gemini Nano is available on this device.",
-                }),
-                state.geminiNanoDownloadText
-                  ? el("p", {
-                      id: "s-nano-dl-msg",
-                      class: "muted",
-                      role: "status",
-                      text: state.geminiNanoDownloadText,
-                    })
-                  : null,
-                el("div", { class: "row-wrap" }, [nanoCheckBtn, nanoDownloadBtn]),
-              ]),
-            ]
-          )
-        : null,
-      el("div", { class: "row-wrap" }, [testBtn]),
-      testResult,
-      el("div", { class: "field" }, [
-        el("label", { text: "Optional Companion Backend URL (for desktop yt-dlp)" }),
-        backendInput,
-      ]),
-    ]),
-    el("fieldset", { class: "fieldset" }, [
-      el("legend", { text: "Storage Policy (Streaming-First)" }),
-      el("label", { class: "radio-card" }, [
-        spAuto,
-        el("span", {}, [
-          el("strong", { text: "Auto-Delete After Processing (Default)" }),
-          el("p", { class: "muted", text: "Temporary media is wiped in a finally block after recipe extraction." }),
-        ]),
-      ]),
-      el("label", { class: "radio-card" }, [
-        spKeep,
-        el("span", {}, [
-          el("strong", { text: "Keep Local Copy" }),
-          el("p", { class: "muted", text: "Retains cached media metadata on device until cleared." }),
-        ]),
-      ]),
-      clearCacheBtn,
-    ]),
-    el("fieldset", { class: "fieldset" }, [
-      el("legend", { text: "Cookbook Backup (IndexedDB)" }),
-      el("p", {
-        class: "muted",
-        text: `All ${state.recipes.length} saved recipe(s) are stored safely in IndexedDB (no 5 MB limit). Export a JSON backup anytime before switching phones.`,
-      }),
-      (() => {
-        const backupMsg = el("p", { class: "muted", role: "status", text: "" });
-        const exportBtn = el("button", {
-          type: "button",
-          class: "btn btn-secondary btn-sm",
-          text: "Export Backup (JSON)",
-        });
-        exportBtn.addEventListener("click", async () => {
-          const json = exportLibraryBackup();
-          const filename = `tiktok-recipe-backup-${new Date().toISOString().slice(0, 10)}.json`;
-          try {
-            if (Capacitor.isNativePlatform()) {
-              await Share.share({ title: filename, text: json });
-              backupMsg.textContent = "Backup ready to save or share.";
-            } else {
-              const blob = new Blob([json], { type: "application/json" });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement("a");
-              a.href = url;
-              a.download = filename;
-              a.click();
-              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-              backupMsg.textContent = `Downloaded ${filename}.`;
-            }
-          } catch (err) {
-            if (isShareCancelError(err)) return;
-            try {
-              if (Capacitor.isNativePlatform()) {
-                await Clipboard.write({ string: json });
-              } else {
-                await navigator.clipboard.writeText(json);
-              }
-              backupMsg.textContent = "Backup JSON copied to clipboard.";
-            } catch {
-              backupMsg.textContent = "Could not export backup right now.";
-            }
-          }
-        });
-
-        const fileInput = el("input", {
-          type: "file",
-          accept: "application/json,.json",
-          class: "sr-only",
-          id: "s-import-backup",
-        });
-        const importBtn = el("button", {
-          type: "button",
-          class: "btn btn-secondary btn-sm",
-          text: "Import Backup (JSON)",
-        });
-        importBtn.addEventListener("click", () => fileInput.click());
-        fileInput.addEventListener("change", async () => {
-          const file = fileInput.files?.[0];
-          if (!file) return;
-          try {
-            const text = await file.text();
-            const res = importLibraryBackup(text);
-            state.recipes = res.recipes;
-            if (!state.activeId && res.recipes[0]) {
-              state.activeId = res.recipes[0].id;
-            }
-            backupMsg.textContent = `Imported ${res.added} new, updated ${res.updated} (${res.total} total).`;
-            render();
-          } catch (err) {
-            backupMsg.textContent =
-              err instanceof Error ? err.message : "Could not read backup JSON file.";
-          } finally {
-            fileInput.value = "";
-          }
-        });
-
-        return el("div", { class: "field" }, [
-          el("div", { class: "row-wrap" }, [exportBtn, importBtn, fileInput]),
-          backupMsg,
-        ]);
-      })(),
-    ]),
-    el("p", {
-      class: "muted",
-      text: `Build variant: ${BUILD_VARIANT} · URL scheme: ${URL_SCHEME}://share?url=... · $0.99 paid app (no ads, no paywalled core features).`,
-    }),
-    saveSettingsBtn,
+  const tabBar = el("div", { class: "settings-tabs", role: "tablist", "aria-label": "Settings sections" }, [
+    mkSettingsTab("general", "General"),
+    mkSettingsTab("advanced", "Advanced"),
   ]);
 
+  // Shared controls
+  const testResultEl = el("p", {
+    id: "s-test-result",
+    class: "muted",
+    role: "status",
+    text: state.settingsTestResult,
+  });
+
+  const buildGeminiKeyBox = () => {
+    const geminiKeyInput = el("input", {
+      type: "password",
+      id: "s-gemini-key",
+      placeholder: state.hasKey
+        ? `Saved (${state.keyPreview}) — paste new key to replace`
+        : "Paste free Gemini API key",
+      autocomplete: "new-password",
+    });
+    const getGeminiBtn = el("a", {
+      class: "btn btn-secondary btn-sm",
+      href: "https://aistudio.google.com/apikey",
+      target: "_blank",
+      rel: "noopener noreferrer",
+      text: "Get Free Key ↗",
+    });
+    const saveGeminiBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Save Key" });
+    saveGeminiBtn.addEventListener("click", async () => {
+      const val = geminiKeyInput.value.trim();
+      if (!val) return;
+      await setGeminiApiKey(val);
+      state.settings.provider_mode = "gemini_byok";
+      persistSettingsNow("Key saved ✓");
+      await refreshKeyState();
+      state.settingsTestResult = `Gemini key saved in ${getSecureStorageBackendLabel()}.`;
+      geminiKeyInput.value = "";
+      renderSettingsDialog();
+    });
+    const clearGeminiBtn = el("button", {
+      type: "button",
+      class: "btn btn-danger btn-sm",
+      text: "Remove",
+      hidden: !state.hasKey,
+    });
+    clearGeminiBtn.addEventListener("click", async () => {
+      await clearGeminiApiKey();
+      await refreshKeyState();
+      if (state.settings.provider_mode === "gemini_byok") {
+        state.settings.provider_mode = state.hasOpenAIKey ? "openai_byok" : "open_default";
+        persistSettingsNow("Key removed");
+      }
+      renderSettingsDialog();
+    });
+
+    return el("div", { class: "provider-inline-box" }, [
+      el("label", { for: "s-gemini-key", text: "Google Gemini API Key" }),
+      geminiKeyInput,
+      el("div", { class: "row-wrap" }, [getGeminiBtn, saveGeminiBtn, clearGeminiBtn]),
+      el("p", {
+        class: "muted settings-micro",
+        text: `Stored encrypted in ${getSecureStorageBackendLabel()}.`,
+      }),
+    ]);
+  };
+
+  const buildOpenAIKeyBox = () => {
+    const openaiKeyInput = el("input", {
+      type: "password",
+      id: "s-openai-key",
+      placeholder: state.hasOpenAIKey
+        ? `Saved (${state.openaiKeyPreview}) — paste new key to replace`
+        : "Paste OpenAI API key (sk-…)",
+      autocomplete: "new-password",
+    });
+    const getOpenAIBtn = el("a", {
+      class: "btn btn-secondary btn-sm",
+      href: "https://platform.openai.com/api-keys",
+      target: "_blank",
+      rel: "noopener noreferrer",
+      text: "Get Key ↗",
+    });
+    const saveOpenAIBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Save Key" });
+    saveOpenAIBtn.addEventListener("click", async () => {
+      const val = openaiKeyInput.value.trim();
+      if (!val) return;
+      await setOpenAIApiKey(val);
+      state.settings.provider_mode = "openai_byok";
+      persistSettingsNow("Key saved ✓");
+      await refreshKeyState();
+      state.settingsTestResult = `OpenAI key saved in ${getSecureStorageBackendLabel()}.`;
+      openaiKeyInput.value = "";
+      renderSettingsDialog();
+    });
+    const clearOpenAIBtn = el("button", {
+      type: "button",
+      class: "btn btn-danger btn-sm",
+      text: "Remove",
+      hidden: !state.hasOpenAIKey,
+    });
+    clearOpenAIBtn.addEventListener("click", async () => {
+      await clearOpenAIApiKey();
+      await refreshKeyState();
+      if (state.settings.provider_mode === "openai_byok") {
+        state.settings.provider_mode = state.hasKey ? "gemini_byok" : "open_default";
+        persistSettingsNow("Key removed");
+      }
+      renderSettingsDialog();
+    });
+
+    return el("div", { class: "provider-inline-box" }, [
+      el("label", { for: "s-openai-key", text: "OpenAI API Key" }),
+      openaiKeyInput,
+      el("div", { class: "row-wrap" }, [getOpenAIBtn, saveOpenAIBtn, clearOpenAIBtn]),
+      el("p", {
+        class: "muted settings-micro",
+        text: `Stored encrypted in ${getSecureStorageBackendLabel()}.`,
+      }),
+    ]);
+  };
+
+  let body: HTMLElement;
+
+  if (state.settingsTab === "general") {
+    // 1. Appearance (instant auto-save + live preview)
+    const themeSelect = el("select", { id: "s-theme" }, [
+      el("option", { value: "system", text: "System Default" }),
+      el("option", { value: "light", text: "Light" }),
+      el("option", { value: "dark", text: "Dark" }),
+      el("option", { value: "kitchen", text: "High-Contrast / Kitchen Mode" }),
+    ]);
+    themeSelect.value = s.theme_mode;
+    themeSelect.addEventListener("change", () => {
+      state.settings.theme_mode = themeSelect.value as ThemeMode;
+      applyTheme(state.settings.theme_mode, state.settings.accent_preset);
+      persistSettingsNow();
+    });
+
+    const accentRow = el("div", { class: "swatch-row" });
+    const accents: Array<{ id: AccentPreset; label: string }> = [
+      { id: "terracotta", label: "Terracotta" },
+      { id: "sage", label: "Sage" },
+      { id: "cobalt", label: "Cobalt" },
+      { id: "plum", label: "Plum" },
+    ];
+    for (const a of accents) {
+      const sw = el("button", {
+        type: "button",
+        class: "swatch",
+        text: a.label,
+        "aria-pressed": String(s.accent_preset === a.id),
+      });
+      sw.addEventListener("click", () => {
+        state.settings.accent_preset = a.id;
+        applyTheme(state.settings.theme_mode, state.settings.accent_preset);
+        persistSettingsNow();
+        renderSettingsDialog();
+        flashSaved();
+      });
+      accentRow.append(sw);
+    }
+
+    // 2. AI Assistant (instant auto-save on selection)
+    const mkProviderCard = (
+      value: MobileSettings["provider_mode"],
+      title: string,
+      desc: string,
+      badge?: string
+    ) => {
+      const radio = el("input", {
+        type: "radio",
+        name: "provider_mode",
+        value,
+        checked: s.provider_mode === value,
+      });
+      radio.addEventListener("change", () => {
+        if (!radio.checked) return;
+        state.settings.provider_mode = value;
+        persistSettingsNow("Saved ✓");
+        renderSettingsDialog();
+        flashSaved();
+      });
+      return el("label", { class: "radio-card" }, [
+        radio,
+        el("span", { style: "min-inline-size: 0; flex: 1;" }, [
+          el("div", { class: "row-wrap", style: "gap: 0.4rem;" }, [
+            el("strong", { text: title }),
+            badge ? el("span", { class: "pill pill-ok", text: badge }) : null,
+          ]),
+          el("p", { class: "muted", text: desc }),
+        ]),
+      ]);
+    };
+
+    const aiFieldsetChildren: Array<HTMLElement | null> = [
+      el("legend", { text: "AI Assistant" }),
+      showLocalGemmaOption
+        ? mkProviderCard(
+            "local_gemma",
+            "On-Device Gemma AI",
+            "Offline & private. One-tap download transcribes TikTok audio and builds recipes on your phone.",
+            state.localGemmaStatus?.state === "ready" ? "Ready" : undefined
+          )
+        : null,
+      showLocalGemmaOption && s.provider_mode === "local_gemma"
+        ? buildLocalGemmaCard("settings")
+        : null,
+      mkProviderCard(
+        "gemini_byok",
+        "Google Gemini",
+        "Free API key from Google AI Studio for fast, automatic TikTok video transcription.",
+        state.hasKey ? "Key saved" : undefined
+      ),
+      s.provider_mode === "gemini_byok" ? buildGeminiKeyBox() : null,
+      mkProviderCard(
+        "openai_byok",
+        "OpenAI / ChatGPT",
+        "Use your OpenAI API key to extract recipes from pasted transcripts.",
+        state.hasOpenAIKey ? "Key saved" : undefined
+      ),
+      s.provider_mode === "openai_byok" ? buildOpenAIKeyBox() : null,
+      mkProviderCard(
+        "open_default",
+        "No AI Yet",
+        "Save links and organize pasted transcripts with basic offline rules."
+      ),
+    ];
+
+    if (s.provider_mode === "gemini_nano") {
+      const goAdvBtn = el("button", {
+        type: "button",
+        class: "btn btn-secondary btn-sm",
+        text: "Manage in Advanced",
+      });
+      goAdvBtn.addEventListener("click", () => {
+        state.settingsTab = "advanced";
+        renderSettingsDialog();
+      });
+      aiFieldsetChildren.push(
+        el("div", { class: "provider-inline-box" }, [
+          el("p", { class: "muted", text: "Using built-in Pixel Gemini Nano (AICore)." }),
+          el("div", { class: "row-wrap" }, [goAdvBtn]),
+        ])
+      );
+    }
+
+    // 3. Cookbook Backup (IndexedDB)
+    const backupMsg = el("p", { class: "muted", role: "status", text: state.settingsBackupMsg });
+    const exportBtn = el("button", {
+      type: "button",
+      class: "btn btn-secondary btn-sm",
+      text: "Export Backup",
+    });
+    exportBtn.addEventListener("click", async () => {
+      const json = exportLibraryBackup();
+      const filename = `tiktok-recipe-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      try {
+        if (Capacitor.isNativePlatform()) {
+          await Share.share({ title: filename, text: json });
+          state.settingsBackupMsg = "Backup ready to save or share.";
+        } else {
+          const blob = new Blob([json], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = filename;
+          a.click();
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+          state.settingsBackupMsg = `Downloaded ${filename}.`;
+        }
+      } catch (err) {
+        if (isShareCancelError(err)) return;
+        try {
+          if (Capacitor.isNativePlatform()) {
+            await Clipboard.write({ string: json });
+          } else {
+            await navigator.clipboard.writeText(json);
+          }
+          state.settingsBackupMsg = "Backup JSON copied to clipboard.";
+        } catch {
+          state.settingsBackupMsg = "Could not export backup right now.";
+        }
+      }
+      backupMsg.textContent = state.settingsBackupMsg;
+    });
+
+    const fileInput = el("input", {
+      type: "file",
+      accept: "application/json,.json",
+      class: "sr-only",
+      id: "s-import-backup",
+    });
+    const importBtn = el("button", {
+      type: "button",
+      class: "btn btn-secondary btn-sm",
+      text: "Import Backup",
+    });
+    importBtn.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = importLibraryBackup(text);
+        state.recipes = res.recipes;
+        if (!state.activeId && res.recipes[0]) {
+          state.activeId = res.recipes[0].id;
+        }
+        state.settingsBackupMsg = `Imported ${res.added} new, updated ${res.updated} (${res.total} total).`;
+        flashSaved("Backup imported ✓");
+        renderSettingsDialog();
+        render();
+      } catch (err) {
+        state.settingsBackupMsg =
+          err instanceof Error ? err.message : "Could not read backup JSON file.";
+        backupMsg.textContent = state.settingsBackupMsg;
+      } finally {
+        fileInput.value = "";
+      }
+    });
+
+    body = el("div", { class: "dialog-body", role: "tabpanel", "aria-label": "General settings" }, [
+      el("fieldset", { class: "fieldset" }, [
+        el("legend", { text: "Appearance" }),
+        el("div", { class: "field" }, [
+          el("label", { for: "s-theme", text: "Theme" }),
+          themeSelect,
+        ]),
+        el("div", { class: "field" }, [
+          el("label", { text: "Accent color" }),
+          accentRow,
+        ]),
+      ]),
+      el("fieldset", { class: "fieldset" }, aiFieldsetChildren),
+      el("fieldset", { class: "fieldset" }, [
+        el("legend", { text: "Cookbook Backup" }),
+        el("p", {
+          class: "muted",
+          text: `${state.recipes.length} saved recipe(s) stored offline in IndexedDB. Export a JSON backup anytime.`,
+        }),
+        el("div", { class: "row-wrap" }, [exportBtn, importBtn, fileInput]),
+        state.settingsBackupMsg ? backupMsg : null,
+      ]),
+    ]);
+  } else {
+    // ADVANCED TAB: model tiers, connection test, companion backend, AICore, storage policy, diagnostics
+    const geminiModelSelect = el(
+      "select",
+      { id: "s-gemini-model", disabled: !state.hasKey },
+      GEMINI_MODELS.map((m) => el("option", { value: m.id, text: m.label }))
+    );
+    geminiModelSelect.value = s.gemini_model;
+    geminiModelSelect.addEventListener("change", () => {
+      state.settings.gemini_model = geminiModelSelect.value;
+      persistSettingsNow();
+    });
+
+    const openaiModelSelect = el(
+      "select",
+      { id: "s-openai-model", disabled: !state.hasOpenAIKey },
+      OPENAI_MODELS.map((m) => el("option", { value: m.id, text: m.label }))
+    );
+    openaiModelSelect.value = s.openai_model;
+    openaiModelSelect.addEventListener("change", () => {
+      state.settings.openai_model = openaiModelSelect.value;
+      persistSettingsNow();
+    });
+
+    const testBtn = el("button", {
+      type: "button",
+      class: "btn btn-secondary btn-sm",
+      text: "Test Active Provider",
+    });
+    testBtn.addEventListener("click", async () => {
+      state.settingsTestResult = "Testing connection…";
+      testResultEl.textContent = state.settingsTestResult;
+      const { provider } = await resolveLLMProvider(state.settings);
+      const res = await provider.testConnection();
+      state.keyValidated = res.ok;
+      if (state.settings.provider_mode === "gemini_nano") {
+        await refreshGeminiNanoStatus();
+      }
+      state.settingsTestResult = `${res.ok ? "OK" : "Error"}: ${res.message}`;
+      testResultEl.textContent = state.settingsTestResult;
+    });
+
+    const backendInput = el("input", {
+      type: "url",
+      id: "s-backend-url",
+      placeholder: "http://192.168.1.x:8765",
+      value: s.companion_backend_url,
+    });
+    const commitBackendUrl = () => {
+      const next = backendInput.value.trim();
+      if (next !== state.settings.companion_backend_url) {
+        state.settings.companion_backend_url = next;
+        persistSettingsNow();
+      }
+    };
+    flushBackendInput = () => {
+      if (backendSaveDebounceTimer !== null) {
+        window.clearTimeout(backendSaveDebounceTimer);
+        backendSaveDebounceTimer = null;
+      }
+      commitBackendUrl();
+    };
+    backendInput.addEventListener("input", () => {
+      if (backendSaveDebounceTimer !== null) {
+        window.clearTimeout(backendSaveDebounceTimer);
+      }
+      backendSaveDebounceTimer = window.setTimeout(() => {
+        backendSaveDebounceTimer = null;
+        commitBackendUrl();
+      }, 600);
+    });
+    backendInput.addEventListener("change", flushBackendInput);
+    backendInput.addEventListener("blur", flushBackendInput);
+
+    // Built-in Pixel Gemini Nano (AICore)
+    let nanoFieldset: HTMLElement | null = null;
+    if (showGeminiNanoOption) {
+      const toggleNanoBtn = el("button", {
+        type: "button",
+        class: s.provider_mode === "gemini_nano" ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm",
+        text: s.provider_mode === "gemini_nano" ? "Switch Off Gemini Nano" : "Use Gemini Nano",
+      });
+      toggleNanoBtn.addEventListener("click", () => {
+        state.settings.provider_mode =
+          s.provider_mode === "gemini_nano" ? "open_default" : "gemini_nano";
+        persistSettingsNow();
+        renderSettingsDialog();
+        flashSaved();
+      });
+
+      const nanoCheckBtn = el("button", {
+        type: "button",
+        class: "btn btn-secondary btn-sm",
+        disabled: state.geminiNanoBusy,
+        text: state.geminiNanoBusy ? "Checking…" : "Check AICore Status",
+      });
+      nanoCheckBtn.addEventListener("click", async () => {
+        state.geminiNanoBusy = true;
+        state.geminiNanoDownloadText = "";
+        renderSettingsDialog();
+        const st = await refreshGeminiNanoStatus();
+        state.geminiNanoBusy = false;
+        renderSettingsDialog();
+        const liveStatus = settingsDialog?.querySelector("#s-nano-status-msg");
+        if (liveStatus) liveStatus.textContent = st.message;
+      });
+
+      const nanoDownloadBtn = el("button", {
+        type: "button",
+        class: "btn btn-primary btn-sm",
+        disabled: state.geminiNanoBusy,
+        hidden: state.geminiNanoStatus?.status !== "downloadable",
+        text: "Download Gemini Nano",
+      });
+      nanoDownloadBtn.addEventListener("click", async () => {
+        state.geminiNanoBusy = true;
+        state.geminiNanoDownloadText = "Starting AICore model download…";
+        renderSettingsDialog();
+        try {
+          const st = await downloadGeminiNanoModel((evt) => {
+            if (evt.state === "started") {
+              const mb = evt.bytesToDownload ? ` (${(evt.bytesToDownload / (1024 * 1024)).toFixed(0)} MB)` : "";
+              state.geminiNanoDownloadText = `Downloading Gemini Nano${mb}…`;
+            } else if (evt.state === "progress") {
+              const dlMb = ((evt.totalBytesDownloaded || 0) / (1024 * 1024)).toFixed(1);
+              const totMb = evt.bytesToDownload ? ` / ${(evt.bytesToDownload / (1024 * 1024)).toFixed(0)} MB` : "";
+              state.geminiNanoDownloadText = `Downloaded ${dlMb} MB${totMb}…`;
+            } else if (evt.state === "completed") {
+              state.geminiNanoDownloadText = "Download complete! Gemini Nano is ready.";
+            } else if (evt.state === "failed") {
+              state.geminiNanoDownloadText = evt.message || "Download failed.";
+            }
+            const liveDl = settingsDialog?.querySelector("#s-nano-dl-msg");
+            if (liveDl) liveDl.textContent = state.geminiNanoDownloadText;
+          });
+          state.geminiNanoStatus = st;
+          state.geminiNanoDownloadText = st.message;
+        } catch (err) {
+          state.geminiNanoDownloadText = err instanceof Error ? err.message : String(err);
+        } finally {
+          state.geminiNanoBusy = false;
+          renderSettingsDialog();
+        }
+      });
+
+      const nanoStatus = state.geminiNanoStatus;
+      const nanoBadgeText = nanoStatus
+        ? `Status: ${nanoStatus.status.toUpperCase()}${nanoStatus.baseModelName ? ` · ${nanoStatus.baseModelName}` : ""}${nanoStatus.tokenLimit ? ` · ${nanoStatus.tokenLimit} tok` : ""}`
+        : "Status: Not checked yet";
+
+      nanoFieldset = el("fieldset", { class: "fieldset" }, [
+        el("legend", { text: "Built-in Gemini Nano (Pixel 9+)" }),
+        el("p", {
+          class: "muted",
+          text: "Uses Google's built-in AICore system AI on supported phones (Pixel 9, 10, 11+). Not available on Pixel 8 Pro.",
+        }),
+        el("span", {
+          class: `pill${nanoStatus?.status === "available" ? " pill-ok" : " pill-warn"}`,
+          text: nanoBadgeText,
+        }),
+        el("p", {
+          id: "s-nano-status-msg",
+          class: "muted",
+          text: nanoStatus?.message || "Tap Check AICore Status to verify device support.",
+        }),
+        state.geminiNanoDownloadText
+          ? el("p", {
+              id: "s-nano-dl-msg",
+              class: "muted",
+              role: "status",
+              text: state.geminiNanoDownloadText,
+            })
+          : null,
+        el("div", { class: "row-wrap" }, [toggleNanoBtn, nanoCheckBtn, nanoDownloadBtn]),
+      ]);
+    }
+
+    // Storage Policy (instant auto-save)
+    const spAuto = el("input", {
+      type: "radio",
+      name: "storage_policy",
+      value: "auto_delete",
+      checked: s.storage_policy === "auto_delete",
+    });
+    const spKeep = el("input", {
+      type: "radio",
+      name: "storage_policy",
+      value: "keep_local",
+      checked: s.storage_policy === "keep_local",
+    });
+    const onPolicyChange = () => {
+      state.settings.storage_policy = (spKeep.checked ? "keep_local" : "auto_delete") as StoragePolicy;
+      persistSettingsNow();
+    };
+    spAuto.addEventListener("change", onPolicyChange);
+    spKeep.addEventListener("change", onPolicyChange);
+
+    const clearCacheBtn = el("button", {
+      type: "button",
+      class: "btn btn-secondary btn-sm",
+      text: `Clear Cached Media (${cacheStats.formatted})`,
+    });
+    clearCacheBtn.addEventListener("click", async () => {
+      const res = await clearAllCachedMedia();
+      state.settingsTestResult = `Cleared ${res.removed} cached item(s).`;
+      flashSaved("Cache cleared ✓");
+      renderSettingsDialog();
+    });
+
+    body = el("div", { class: "dialog-body", role: "tabpanel", "aria-label": "Advanced settings" }, [
+      el("fieldset", { class: "fieldset" }, [
+        el("legend", { text: "Model Tiers & Diagnostics" }),
+        el("div", { class: "field" }, [
+          el("label", { for: "s-gemini-model", text: "Gemini model tier" }),
+          geminiModelSelect,
+        ]),
+        el("div", { class: "field" }, [
+          el("label", { for: "s-openai-model", text: "OpenAI model tier" }),
+          openaiModelSelect,
+        ]),
+        el("div", { class: "row-wrap" }, [testBtn]),
+        testResultEl,
+      ]),
+      el("fieldset", { class: "fieldset" }, [
+        el("legend", { text: "Companion Backend (Optional)" }),
+        el("p", {
+          class: "muted",
+          text: "Optional self-hosted desktop yt-dlp server URL. Auto-saves as you type.",
+        }),
+        el("div", { class: "field" }, [
+          el("label", { for: "s-backend-url", text: "Backend URL" }),
+          backendInput,
+        ]),
+      ]),
+      nanoFieldset,
+      el("fieldset", { class: "fieldset" }, [
+        el("legend", { text: "Temporary Media Storage" }),
+        el("label", { class: "radio-card" }, [
+          spAuto,
+          el("span", {}, [
+            el("strong", { text: "Auto-Delete After Processing (Default)" }),
+            el("p", { class: "muted", text: "Temporary video files are wiped after recipe extraction." }),
+          ]),
+        ]),
+        el("label", { class: "radio-card" }, [
+          spKeep,
+          el("span", {}, [
+            el("strong", { text: "Keep Local Copy" }),
+            el("p", { class: "muted", text: "Retains cached media metadata until cleared." }),
+          ]),
+        ]),
+        el("div", { class: "row-wrap" }, [clearCacheBtn]),
+      ]),
+      el("fieldset", { class: "fieldset" }, [
+        el("legend", { text: "App Info" }),
+        el("p", {
+          class: "muted settings-micro",
+          text: `Version ${APP_VERSION} · Variant: ${BUILD_VARIANT} · Scheme: ${URL_SCHEME}://share?url=... · Keys: ${getSecureStorageBackendLabel()}`,
+        }),
+      ]),
+    ]);
+  }
+
+  const footer = el("div", { class: "dialog-foot" }, [saveStatusEl, doneBtn]);
+
   settingsDialog.replaceChildren(
-    el("div", { class: "dialog-head" }, [el("h2", { text: "Settings & BYOK" }), closeBtn]),
-    body
+    el("div", { class: "dialog-head" }, [el("h2", { text: "Settings" }), closeBtn]),
+    tabBar,
+    body,
+    footer
   );
+
+  if (prevScrollTop > 0) {
+    body.scrollTop = prevScrollTop;
+  }
 }
 
 function openPdfDialog(rec: RecipeRecord): void {
