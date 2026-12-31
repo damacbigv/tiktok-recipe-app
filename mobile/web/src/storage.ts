@@ -1,9 +1,28 @@
 import { DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_TRANSCRIPT_PROMPT } from "./config";
+import {
+  idbDeleteRecipe,
+  idbLoadAll,
+  idbPutChecks,
+  idbPutMeta,
+  idbPutRecipe,
+  idbReplaceRecipes,
+} from "./db";
+import { buildSampleRecipe } from "./sampleRecipe";
 import type { AccentPreset, MobileSettings, RecipeRecord, ThemeMode } from "./types";
 
 const SETTINGS_KEY = "trs_settings_v1";
 const RECIPES_KEY = "trs_recipes_v1";
 const CHECKS_PREFIX = "trs_checks_";
+const SEEDED_KEY = "trs_seeded_v1";
+const BACKUP_FORMAT_VERSION = 1;
+
+export interface CookbookBackupPayload {
+  app: "tiktok-recipe-studio";
+  version: number;
+  exported_at: string;
+  recipes: RecipeRecord[];
+  checks: Record<string, Record<string, boolean>>;
+}
 
 export const DEFAULT_SETTINGS: MobileSettings = {
   theme_mode: "system",
@@ -16,6 +35,155 @@ export const DEFAULT_SETTINGS: MobileSettings = {
   storage_policy: "auto_delete",
   auto_queue_shared_urls: true,
 };
+
+let useIdb = false;
+let recipesCache: RecipeRecord[] = [];
+let checksCache: Record<string, Record<string, boolean>> = {};
+let storageErrorHandler: ((message: string) => void) | null = null;
+
+export function setStorageErrorHandler(handler: ((message: string) => void) | null): void {
+  storageErrorHandler = handler;
+}
+
+function reportStorageError(message: string): void {
+  if (storageErrorHandler) {
+    storageErrorHandler(message);
+  }
+}
+
+function sortRecipes(list: RecipeRecord[]): RecipeRecord[] {
+  return [...list].sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+}
+
+function readLegacyRecipes(): RecipeRecord[] {
+  try {
+    const raw = localStorage.getItem(RECIPES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? sortRecipes(parsed) : [];
+  } catch {
+    return [];
+  }
+}
+
+function readLegacyChecks(): Record<string, Record<string, boolean>> {
+  const out: Record<string, Record<string, boolean>> = {};
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(CHECKS_PREFIX)) {
+        const id = key.slice(CHECKS_PREFIX.length);
+        const raw = localStorage.getItem(key);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") {
+            out[id] = parsed as Record<string, boolean>;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore legacy read issues
+  }
+  return out;
+}
+
+function writeLegacyRecipes(sorted: RecipeRecord[]): void {
+  try {
+    localStorage.setItem(RECIPES_KEY, JSON.stringify(sorted));
+  } catch (err) {
+    reportStorageError(
+      err instanceof Error && err.name === "QuotaExceededError"
+        ? "Device storage is full — export a backup in Settings and remove old recipes."
+        : "Could not save recipes to local storage."
+    );
+  }
+}
+
+/**
+ * Hydrates recipes & checklists from IndexedDB (migrating legacy localStorage data once)
+ * and seeds a friendly sample recipe on first launch.
+ */
+export async function initRecipeStorage(): Promise<RecipeRecord[]> {
+  const legacyRecipes = readLegacyRecipes();
+  const legacyChecks = readLegacyChecks();
+  const legacySeeded = (() => {
+    try {
+      return localStorage.getItem(SEEDED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  })();
+
+  const idbData = await idbLoadAll();
+  if (idbData) {
+    useIdb = true;
+    recipesCache = idbData.recipes;
+    checksCache = idbData.checks;
+
+    // One-time migration from localStorage -> IndexedDB
+    if (recipesCache.length === 0 && legacyRecipes.length > 0 && !idbData.meta["migrated_v1"]) {
+      recipesCache = legacyRecipes;
+      checksCache = { ...legacyChecks, ...checksCache };
+      try {
+        await idbReplaceRecipes(recipesCache);
+        for (const [id, map] of Object.entries(legacyChecks)) {
+          await idbPutChecks(id, map);
+        }
+        await idbPutMeta("migrated_v1", true);
+        // Only remove legacy copies after IndexedDB commit succeeds
+        try {
+          localStorage.removeItem(RECIPES_KEY);
+          for (const id of Object.keys(legacyChecks)) {
+            localStorage.removeItem(`${CHECKS_PREFIX}${id}`);
+          }
+        } catch {
+          // ignore cleanup failures
+        }
+      } catch {
+        reportStorageError("Could not finish migrating recipes to IndexedDB; keeping local copy safe.");
+      }
+    }
+
+    const alreadySeeded = Boolean(idbData.meta["seeded_sample_v1"]) || legacySeeded;
+    if (recipesCache.length === 0 && !alreadySeeded) {
+      const sample = buildSampleRecipe();
+      recipesCache = [sample];
+      try {
+        await idbPutRecipe(sample);
+        await idbPutMeta("seeded_sample_v1", true);
+        localStorage.setItem(SEEDED_KEY, "1");
+      } catch {
+        // Non-fatal: keep sample in memory for this session
+      }
+    } else if (!alreadySeeded) {
+      void idbPutMeta("seeded_sample_v1", true).catch(() => {});
+      try {
+        localStorage.setItem(SEEDED_KEY, "1");
+      } catch {
+        // ignore
+      }
+    }
+
+    return [...recipesCache];
+  }
+
+  // Graceful fallback when IndexedDB is unavailable
+  useIdb = false;
+  recipesCache = legacyRecipes;
+  checksCache = legacyChecks;
+  if (recipesCache.length === 0 && !legacySeeded) {
+    const sample = buildSampleRecipe();
+    recipesCache = [sample];
+    writeLegacyRecipes(recipesCache);
+    try {
+      localStorage.setItem(SEEDED_KEY, "1");
+    } catch {
+      // ignore
+    }
+  }
+  return [...recipesCache];
+}
 
 export function loadSettings(): MobileSettings {
   try {
@@ -39,7 +207,7 @@ export function saveSettings(settings: MobileSettings): void {
     localStorage.setItem("trs-theme-mode", settings.theme_mode);
     localStorage.setItem("trs-accent", settings.accent_preset);
   } catch {
-    // ignore storage restrictions
+    reportStorageError("Could not save settings on this device.");
   }
 }
 
@@ -56,58 +224,148 @@ export function applyTheme(theme: ThemeMode, accent: AccentPreset): void {
 }
 
 export function loadRecipes(): RecipeRecord[] {
-  try {
-    const raw = localStorage.getItem(RECIPES_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+  if (recipesCache.length > 0) return [...recipesCache];
+  if (!useIdb) {
+    recipesCache = readLegacyRecipes();
   }
+  return [...recipesCache];
 }
 
 export function saveRecipes(records: RecipeRecord[]): void {
-  try {
-    const sorted = [...records].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-    localStorage.setItem(RECIPES_KEY, JSON.stringify(sorted));
-  } catch {
-    // ignore quota errors
+  const sorted = sortRecipes(records);
+  recipesCache = sorted;
+  if (useIdb) {
+    void idbReplaceRecipes(sorted).catch(() => {
+      reportStorageError("Could not save recipes to device database. Try exporting a backup in Settings.");
+    });
+  } else {
+    writeLegacyRecipes(sorted);
   }
 }
 
 export function upsertRecipe(record: RecipeRecord): RecipeRecord[] {
-  const current = loadRecipes().filter((r) => r.id !== record.id);
-  current.unshift(record);
-  saveRecipes(current);
-  return current;
+  const next = sortRecipes([record, ...recipesCache.filter((r) => r.id !== record.id)]);
+  recipesCache = next;
+  if (useIdb) {
+    void idbPutRecipe(record).catch(() => {
+      reportStorageError("Could not save recipe changes to device database.");
+    });
+  } else {
+    writeLegacyRecipes(next);
+  }
+  return [...next];
 }
 
 export function deleteRecipeById(id: string): RecipeRecord[] {
-  const remaining = loadRecipes().filter((r) => r.id !== id);
-  saveRecipes(remaining);
-  try {
-    localStorage.removeItem(`${CHECKS_PREFIX}${id}`);
-  } catch {
-    // ignore
+  const next = recipesCache.filter((r) => r.id !== id);
+  recipesCache = next;
+  delete checksCache[id];
+  if (useIdb) {
+    void idbDeleteRecipe(id).catch(() => {
+      reportStorageError("Could not remove recipe from device database.");
+    });
+  } else {
+    writeLegacyRecipes(next);
+    try {
+      localStorage.removeItem(`${CHECKS_PREFIX}${id}`);
+    } catch {
+      // ignore
+    }
   }
-  return remaining;
+  return [...next];
 }
 
 export function loadIngredientChecks(recipeId: string): Record<string, boolean> {
-  try {
-    const raw = localStorage.getItem(`${CHECKS_PREFIX}${recipeId}`);
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
+  if (checksCache[recipeId]) return { ...checksCache[recipeId] };
+  if (!useIdb) {
+    try {
+      const raw = localStorage.getItem(`${CHECKS_PREFIX}${recipeId}`);
+      const parsed = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+      checksCache[recipeId] = parsed;
+      return { ...parsed };
+    } catch {
+      return {};
+    }
   }
+  return {};
 }
 
 export function saveIngredientChecks(recipeId: string, checks: Record<string, boolean>): void {
-  try {
-    localStorage.setItem(`${CHECKS_PREFIX}${recipeId}`, JSON.stringify(checks));
-  } catch {
-    // ignore
+  checksCache[recipeId] = { ...checks };
+  if (useIdb) {
+    void idbPutChecks(recipeId, checksCache[recipeId]).catch(() => {
+      reportStorageError("Could not save ingredient checkmarks.");
+    });
+  } else {
+    try {
+      localStorage.setItem(`${CHECKS_PREFIX}${recipeId}`, JSON.stringify(checksCache[recipeId]));
+    } catch {
+      reportStorageError("Could not save ingredient checkmarks.");
+    }
   }
+}
+
+export function exportLibraryBackup(): string {
+  const payload: CookbookBackupPayload = {
+    app: "tiktok-recipe-studio",
+    version: BACKUP_FORMAT_VERSION,
+    exported_at: new Date().toISOString(),
+    recipes: loadRecipes(),
+    checks: { ...checksCache },
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function importLibraryBackup(rawJson: string): {
+  added: number;
+  updated: number;
+  total: number;
+  recipes: RecipeRecord[];
+} {
+  const parsed = JSON.parse(rawJson) as Partial<CookbookBackupPayload> | RecipeRecord[];
+  const incomingRecipes = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.recipes)
+      ? parsed.recipes
+      : null;
+
+  if (!incomingRecipes) {
+    throw new Error("Invalid backup file — expected a TikTok Recipe Studio JSON backup.");
+  }
+
+  const incomingChecks =
+    !Array.isArray(parsed) && parsed?.checks && typeof parsed.checks === "object"
+      ? parsed.checks
+      : {};
+
+  const existingById = new Map(recipesCache.map((r) => [r.id, r]));
+  let added = 0;
+  let updated = 0;
+
+  for (const item of incomingRecipes) {
+    if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id.trim()) {
+      continue;
+    }
+    const prev = existingById.get(item.id);
+    if (!prev) {
+      existingById.set(item.id, item);
+      added += 1;
+    } else if ((item.updated_at || "") > (prev.updated_at || "")) {
+      existingById.set(item.id, item);
+      updated += 1;
+    }
+  }
+
+  const merged = sortRecipes(Array.from(existingById.values()));
+  saveRecipes(merged);
+
+  for (const [id, map] of Object.entries(incomingChecks)) {
+    if (existingById.has(id) && map && typeof map === "object") {
+      saveIngredientChecks(id, { ...(checksCache[id] || {}), ...(map as Record<string, boolean>) });
+    }
+  }
+
+  return { added, updated, total: merged.length, recipes: [...merged] };
 }
 
 export function renderRecipeMarkdown(record: RecipeRecord): string {
@@ -118,54 +376,50 @@ export function renderRecipeMarkdown(record: RecipeRecord): string {
   if (record.duration_string) lines.push(`- **Duration:** ${record.duration_string}`);
 
   if (record.recipe) {
-    if (record.recipe.servings) lines.push(`- **Servings:** ${record.recipe.servings}`);
-    if (record.recipe.prep_time) lines.push(`- **Prep time:** ${record.recipe.prep_time}`);
-    if (record.recipe.cook_time) lines.push(`- **Cook time:** ${record.recipe.cook_time}`);
-    if (record.recipe.total_time) lines.push(`- **Total time:** ${record.recipe.total_time}`);
-    if (record.recipe.description) lines.push("", record.recipe.description);
+    const r = record.recipe;
+    if (r.description) lines.push("", r.description);
+    const meta = [
+      r.servings ? `Servings: ${r.servings}` : "",
+      r.prep_time ? `Prep: ${r.prep_time}` : "",
+      r.cook_time ? `Cook: ${r.cook_time}` : "",
+      r.total_time ? `Total: ${r.total_time}` : "",
+    ].filter(Boolean);
+    if (meta.length) lines.push("", meta.join(" | "));
+    if (r.tags.length) lines.push("", `**Tags:** ${r.tags.join(", ")}`);
 
-    if (record.recipe.ingredients.length > 0) {
+    if (r.ingredients.length) {
       lines.push("", "## Ingredients", "");
-      let group = "";
-      for (const ing of record.recipe.ingredients) {
-        if (ing.group && ing.group !== group) {
-          group = ing.group;
-          lines.push(`### ${group}`, "");
+      let lastGroup = "";
+      for (const ing of r.ingredients) {
+        const g = (ing.group || "").trim();
+        if (g && g !== lastGroup) {
+          lines.push(`### ${g}`);
+          lastGroup = g;
         }
-        const qty = [ing.quantity, ing.unit, ing.item].filter(Boolean).join(" ");
-        lines.push(`- [ ] ${ing.notes ? `${qty} (${ing.notes})` : qty}`);
+        const qty = [ing.quantity, ing.unit].filter(Boolean).join(" ");
+        lines.push(`- [ ] ${qty ? `${qty} ` : ""}${ing.item}${ing.notes ? ` (${ing.notes})` : ""}`);
       }
     }
-
-    if (record.recipe.equipment.length > 0) {
-      lines.push("", "## Equipment", "");
-      for (const eq of record.recipe.equipment) lines.push(`- ${eq}`);
+    if (r.equipment.length) {
+      lines.push("", "## Equipment", "", ...r.equipment.map((e) => `- ${e}`));
     }
-
-    if (record.recipe.steps.length > 0) {
+    if (r.steps.length) {
       lines.push("", "## Instructions", "");
-      for (const step of record.recipe.steps) {
-        const prefix = step.title ? `**${step.title}:** ` : "";
-        const meta = [step.duration && `*${step.duration}*`, step.timestamp && `\`[${step.timestamp}]\``]
-          .filter(Boolean)
-          .join(" · ");
-        lines.push(`${step.step_number}. ${prefix}${step.instruction}${meta ? ` (${meta})` : ""}`);
+      for (const s of r.steps) {
+        const head = [s.title, s.duration, s.timestamp ? `[${s.timestamp}]` : ""].filter(Boolean).join(" · ");
+        lines.push(`${s.step_number}. ${head ? `**${head}:** ` : ""}${s.instruction}`);
       }
     }
-
-    if (record.recipe.tips.length > 0) {
-      lines.push("", "## Tips", "");
-      for (const tip of record.recipe.tips) lines.push(`- ${tip}`);
-    }
-
-    if (record.recipe.missing_or_assumed_details.length > 0) {
-      lines.push("", "## Details Not Explicitly Stated", "");
-      for (const n of record.recipe.missing_or_assumed_details) lines.push(`- ${n}`);
+    if (r.tips.length) {
+      lines.push("", "## Tips", "", ...r.tips.map((t) => `- ${t}`));
     }
   }
 
   if (record.transcript_raw) {
     lines.push("", "## Verbatim Transcript", "", record.transcript_raw);
   }
-  return lines.join("\n").trim() + "\n";
+  if (record.notes) {
+    lines.push("", "## Personal Notes", "", record.notes);
+  }
+  return lines.join("\n");
 }

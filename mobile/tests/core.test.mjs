@@ -169,4 +169,26 @@ test("Android isolates LiteRT-LM in on-demand :local_gemma Play Dynamic Feature 
   assert.match(factoryTs, /local_gemma/);
 });
 
+test("Mobile UI implements cookbook grid, grouped ingredients, edit dialog, Undo delete, IndexedDB, backup, and share queue", () => {
+  const dbTs = fs.readFileSync("web/src/db.ts", "utf8");
+  const sampleTs = fs.readFileSync("web/src/sampleRecipe.ts", "utf8");
+  const storageTs = fs.readFileSync("web/src/storage.ts", "utf8");
+  const mainTs = fs.readFileSync("web/src/main.ts", "utf8");
+  const stylesCss = fs.readFileSync("web/src/styles.css", "utf8");
 
+  assert.match(dbTs, /indexedDB\.open/);
+  assert.match(sampleTs, /buildSampleRecipe/);
+  assert.match(storageTs, /initRecipeStorage/);
+  assert.match(storageTs, /exportLibraryBackup/);
+  assert.match(storageTs, /importLibraryBackup/);
+  assert.match(storageTs, /setStorageErrorHandler/);
+  assert.match(mainTs, /buildRecipesView/);
+  assert.match(mainTs, /buildGroupedIngredients/);
+  assert.match(mainTs, /deleteRecipeWithUndo/);
+  assert.match(mainTs, /openEditDialog/);
+  assert.match(mainTs, /Transcript & Source/);
+  assert.match(mainTs, /importQueue/);
+  assert.match(mainTs, /popover",\s*"manual"/);
+  assert.match(stylesCss, /overscroll-behavior:\s*contain/);
+  assert.match(stylesCss, /\.recipe-grid/);
+});

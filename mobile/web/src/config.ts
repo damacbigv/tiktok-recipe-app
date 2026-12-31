@@ -1,6 +1,6 @@
 import type { BuildVariant } from "./types";
 
-export const APP_VERSION = "1.0.8";
+export const APP_VERSION = "1.0.10";
 export const APP_ID = "com.damacbigv.tiktokrecipestudio";
 export const URL_SCHEME = "tiktokrecipe";
 export const DEFAULT_TRANSCRIPT_PROMPT =
