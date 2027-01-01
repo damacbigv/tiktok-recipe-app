@@ -72,13 +72,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          RELEASE_NOTES="Automated clean \`releaseClean\` artifacts built from \`${RELEASE_TAG}\`:"
+          RELEASE_NOTES="${RELEASE_NOTES}"$'\n'"- \`app-debug-or-qa.apk\`: Standalone sideload APK with LiteRT-LM embedded for one-tap offline **Gemma 4 E2B** without Google Play."
+          RELEASE_NOTES="${RELEASE_NOTES}"$'\n'"- \`app-ondemand.aab\`: Google Play App Bundle keeping the base module small (~6 MB) with \`:local_gemma\` delivered on demand via Play Feature Delivery."
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" app-debug-or-qa.apk app-ondemand.aab --clobber
           else
             gh release create "$RELEASE_TAG" app-debug-or-qa.apk app-ondemand.aab \
               --prerelease \
               --title "Mobile QA ${RELEASE_TAG#mobile-qa-} (Embedded APK + Play On-Demand AAB)" \
-              --notes "Automated clean \`releaseClean\` artifacts built from \`${RELEASE_TAG}\`:
-- \`app-debug-or-qa.apk\`: Standalone sideload APK with LiteRT-LM embedded for one-tap offline **Gemma 4 E2B** without Google Play.
-- \`app-ondemand.aab\`: Google Play App Bundle keeping the base module small (~6 MB) with \`:local_gemma\` delivered on demand via Play Feature Delivery."
+              --notes "$RELEASE_NOTES"
           fi
