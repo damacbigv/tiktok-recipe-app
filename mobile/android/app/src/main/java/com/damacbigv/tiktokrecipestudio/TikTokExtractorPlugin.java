@@ -477,11 +477,24 @@ public class TikTokExtractorPlugin extends Plugin {
             if (conn.getResponseCode() >= 400) return "";
             Bitmap decoded = BitmapFactory.decodeStream(conn.getInputStream());
             if (decoded == null) return "";
-            int targetH = 180;
-            int targetW = Math.max(1, Math.round(decoded.getWidth() * (targetH / (float) decoded.getHeight())));
-            Bitmap scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true);
+            int srcW = decoded.getWidth();
+            int srcH = decoded.getHeight();
+            if (srcW <= 0 || srcH <= 0) {
+                decoded.recycle();
+                return "";
+            }
+            // Keep covers crisp on high-DPI mobile grids & PDF exports without blowing up storage.
+            // (IndexedDB replaced localStorage's 5 MB cap in v1.0.10.)
+            float scaleW = Math.min(1f, 600f / (float) srcW);
+            float scaleH = Math.min(1f, 1080f / (float) srcH);
+            float scale = Math.min(scaleW, scaleH);
+            int targetW = Math.max(1, Math.round(srcW * scale));
+            int targetH = Math.max(1, Math.round(srcH * scale));
+            Bitmap scaled = (targetW == srcW && targetH == srcH)
+                ? decoded
+                : Bitmap.createScaledBitmap(decoded, targetW, targetH, true);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            scaled.compress(Bitmap.CompressFormat.JPEG, 76, out);
+            scaled.compress(Bitmap.CompressFormat.JPEG, 84, out);
             if (scaled != decoded) scaled.recycle();
             decoded.recycle();
             return "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);

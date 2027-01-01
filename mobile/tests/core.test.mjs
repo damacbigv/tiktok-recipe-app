@@ -195,4 +195,11 @@ test("Mobile UI implements cookbook grid, grouped ingredients, edit dialog, Undo
   assert.match(stylesCss, /\.recipe-grid/);
   assert.match(stylesCss, /\.settings-tabs/);
   assert.match(stylesCss, /\.dialog-foot/);
+  const extractorJava = fs.readFileSync(
+    "android/app/src/main/java/com/damacbigv/tiktokrecipestudio/TikTokExtractorPlugin.java",
+    "utf8"
+  );
+  assert.match(extractorJava, /600f\s*\/\s*\(float\)\s*srcW/);
+  assert.match(extractorJava, /JPEG,\s*84/);
+  assert.match(mainTs, /function cleanDisplayValue/);
 });

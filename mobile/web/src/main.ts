@@ -29,6 +29,30 @@ function isShareCancelError(err: unknown): boolean {
   return msg.includes("cancel") || msg.includes("abort") || msg.includes("dismiss");
 }
 
+function cleanDisplayValue(value?: string | null): string {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === "not specified" ||
+    lower === "unspecified" ||
+    lower === "not mentioned" ||
+    lower === "not provided" ||
+    lower === "not stated" ||
+    lower === "n/a" ||
+    lower === "na" ||
+    lower === "none" ||
+    lower === "unknown" ||
+    lower === "tbd" ||
+    lower === "null" ||
+    lower === "-" ||
+    lower === "—"
+  ) {
+    return "";
+  }
+  return trimmed;
+}
+
 function buildPrintableRecipeHtml(rec: RecipeRecord, opts: PdfExportOptions): string {
   const title = rec.recipe?.title || rec.title || "TikTok Recipe";
   const meta = [
@@ -41,10 +65,10 @@ function buildPrintableRecipeHtml(rec: RecipeRecord, opts: PdfExportOptions): st
     .join(" · ");
 
   const stats = [
-    rec.recipe?.servings ? ["Servings", rec.recipe.servings] : null,
-    rec.recipe?.prep_time ? ["Prep Time", rec.recipe.prep_time] : null,
-    rec.recipe?.cook_time ? ["Cook Time", rec.recipe.cook_time] : null,
-    rec.recipe?.total_time ? ["Total Time", rec.recipe.total_time] : null,
+    cleanDisplayValue(rec.recipe?.servings) ? ["Servings", cleanDisplayValue(rec.recipe?.servings)] : null,
+    cleanDisplayValue(rec.recipe?.prep_time) ? ["Prep Time", cleanDisplayValue(rec.recipe?.prep_time)] : null,
+    cleanDisplayValue(rec.recipe?.cook_time) ? ["Cook Time", cleanDisplayValue(rec.recipe?.cook_time)] : null,
+    cleanDisplayValue(rec.recipe?.total_time) ? ["Total Time", cleanDisplayValue(rec.recipe?.total_time)] : null,
   ].filter(Boolean) as Array<[string, string]>;
 
   const statsHtml = stats.length
@@ -1349,7 +1373,7 @@ function renderLibraryItems(container: HTMLElement): void {
         });
 
     const metaParts = [
-      rec.recipe?.total_time || rec.duration_string || "",
+      cleanDisplayValue(rec.recipe?.total_time) || cleanDisplayValue(rec.duration_string),
       rec.uploader ? `@${rec.uploader}` : "",
     ].filter(Boolean);
 
@@ -1419,7 +1443,10 @@ function renderRecipeGridCards(container: HTMLElement): void {
 
   for (const rec of items) {
     const titleText = rec.recipe?.title || rec.title || `Recipe ${rec.id}`;
-    const timeBadgeText = rec.recipe?.total_time || rec.recipe?.cook_time || rec.duration_string || "";
+    const timeBadgeText =
+      cleanDisplayValue(rec.recipe?.total_time) ||
+      cleanDisplayValue(rec.recipe?.cook_time) ||
+      cleanDisplayValue(rec.duration_string);
     const ingCount = rec.recipe?.ingredients?.length || 0;
     const isSample = rec.id.startsWith("sample-");
 
@@ -2045,10 +2072,10 @@ function buildWorkbench(rec: RecipeRecord): HTMLElement {
   }
 
   const stats = [
-    rec.recipe?.servings ? ["Servings", rec.recipe.servings] : null,
-    rec.recipe?.prep_time ? ["Prep", rec.recipe.prep_time] : null,
-    rec.recipe?.cook_time ? ["Cook", rec.recipe.cook_time] : null,
-    rec.recipe?.total_time ? ["Total", rec.recipe.total_time] : null,
+    cleanDisplayValue(rec.recipe?.servings) ? ["Servings", cleanDisplayValue(rec.recipe?.servings)] : null,
+    cleanDisplayValue(rec.recipe?.prep_time) ? ["Prep", cleanDisplayValue(rec.recipe?.prep_time)] : null,
+    cleanDisplayValue(rec.recipe?.cook_time) ? ["Cook", cleanDisplayValue(rec.recipe?.cook_time)] : null,
+    cleanDisplayValue(rec.recipe?.total_time) ? ["Total", cleanDisplayValue(rec.recipe?.total_time)] : null,
   ].filter(Boolean) as Array<[string, string]>;
   if (stats.length > 0) {
     card.append(
